@@ -1,0 +1,9 @@
+[Unit]
+Description=Deep sleep while the screen is dark
+
+[Service]
+ExecStart=/usr/local/sbin/deep-sleep
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

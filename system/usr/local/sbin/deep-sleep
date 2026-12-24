@@ -1,0 +1,141 @@
+#!/usr/bin/python3
+"""Puts the phone into deep sleep while the screen is dark, on battery, and nothing needs it.
+
+Wakes for the side power button, an alarm of the Clocks app, the charger, and every `check` minutes for messages.
+Settings: /etc/deep-sleep.conf (check = 30, wait = 60). Log: /var/log/deep-sleep.txt.
+After a sleep that ended in a crash it stays off until /var/lib/a9-deep-sleep.trying is deleted.
+Try once, also on the cable: deep-sleep --test SECONDS"""
+import datetime, fcntl, os, pathlib, pwd, re, struct, subprocess, sys, time
+P = pathlib.Path
+MODULE, LIB = P("/sys/module/a9_sleep/parameters"), "/usr/local/lib/a9/a9-sleep.ko"
+MARK, IDLE_MARK, LOG = P("/var/lib/a9-deep-sleep.trying"), P("/var/lib/a9-deep-idle.trying"), P("/var/log/deep-sleep.txt")
+SHOWN, ALARM = P("/sys/module/simpledrm/parameters"), P("/sys/class/rtc/rtc0/wakealarm")
+GOOD = dict(stage=3, deep=1, net="Y", wake_s=15, max_slices=0, gap_ms=50, sources=0x41, handoff=0, flags1=768, observe=0, cluster=1, mask=1, keep=0)
+ONLINE = 45                                              # seconds with Wi-Fi at a check for messages
+TEST = int(sys.argv[2]) if sys.argv[1:2] == ["--test"] else 0
+
+
+def read(f): return P(f).read_text().strip()
+def run(*c): return subprocess.run(c, capture_output=True, text=True, timeout=30).stdout.strip()
+
+
+def log(text):
+    if LOG.exists() and LOG.stat().st_size > 300000: LOG.write_text("")
+    with LOG.open("a") as f: f.write(f"{datetime.datetime.now():%m-%d %H:%M:%S} {text}\n")
+
+
+def settings():
+    kept = dict(check=30, wait=60)
+    try: kept.update((k, int(v)) for k, v in re.findall(r"^\s*(check|wait)\s*=\s*(\d+)", P("/etc/deep-sleep.conf").read_text(), re.M))
+    except OSError: pass
+    return kept
+
+
+def dark():
+    return read(next(P("/sys/class/drm").glob("card*-DSI-1/dpms"))) == "Off" or (read(SHOWN / "ambient"), read(SHOWN / "ambient_light")) == ("Y", "N")
+
+
+def plugged(): return read("/sys/class/power_supply/usb/online") == "1"
+
+
+def busy():
+    """Why the phone has to stay awake, or nothing."""
+    if not dark(): return "screen"
+    if plugged() and not TEST: return "charger"
+    if IDLE_MARK.exists() or not P("/sys/module/a9_idle").exists(): return "core idle not ready"
+    if any("RUNNING" in read(f) for f in P("/proc/asound").glob("card*/pcm*/sub*/status")): return "sound"
+    if any(int(read(f)) for f in P("/sys/class/leds").glob("*:flash*/brightness")): return "flashlight"
+    if not TEST and run("ss", "-Htn", "state", "established", "( sport = :22 )"): return "remote login"
+    if any(l.split()[-1] == "block" and "sleep" in l for l in run("systemd-inhibit", "--list", "--no-legend").splitlines()): return "an app"
+
+
+def next_alarm():
+    """Seconds until a minute before the next alarm of the Clocks app; any day counts, waking once too often is harmless."""
+    now, found = datetime.datetime.now(), []
+    for one in re.findall(r"\{[^{}]*\}", run("runuser", "-u", pwd.getpwuid(1000).pw_name, "--", "gsettings", "get", "org.gnome.clocks", "alarms")):
+        hour, minute = (re.search(rf"'{k}': <(?:\w+ )?(\d+)>", one) for k in ("hour", "minute"))
+        if not hour or not minute or "'active': <false>" in one: continue
+        at = now.replace(hour=int(hour[1]), minute=int(minute[1]), second=0, microsecond=0)
+        if at <= now: at += datetime.timedelta(days=1)
+        found.append((at - now).total_seconds() - 60)
+    return min(found, default=None)
+
+
+def light_up():
+    fd = os.open("/dev/uinput", os.O_WRONLY)
+    for code, value in ((0x40045564, 1), (0x40045565, 143)): fcntl.ioctl(fd, code, value)       # KEY_WAKEUP
+    os.write(fd, struct.pack("<80sHHHHi", b"deep sleep", 6, 1, 1, 1, 0) + bytes(4 * 64 * 4)); fcntl.ioctl(fd, 0x5501)
+    time.sleep(.6)
+    for v in (1, 0): os.write(fd, struct.pack("<llHHillHHi", 0, 0, 1, 143, v, 0, 0, 0, 0, 0)); time.sleep(.05)
+    time.sleep(.5); os.close(fd)
+
+
+class Radios:
+    """Off for the sleep, as they keep the chip from its lowest state; only what was on comes back."""
+    def off(self):
+        self.wifi = run("nmcli", "radio", "wifi") == "enabled"
+        self.bt = any(read(d / "type") == "bluetooth" and read(d / "soft") == "0" for d in P("/sys/class/rfkill").iterdir())
+        run("rfkill", "block", "bluetooth"); run("nmcli", "radio", "wifi", "off"); run("ip", "link", "set", "wlan0", "down"); time.sleep(3)
+    def on(self):
+        if self.wifi: run("nmcli", "radio", "wifi", "on")
+        if self.bt: run("rfkill", "unblock", "bluetooth")
+
+
+def prepare():
+    if not MODULE.exists():
+        subprocess.run(["insmod", LIB], check=True); (MODULE / "start").write_text("1")
+    for k, v in GOOD.items(): (MODULE / k).write_text(str(v))
+    P("/sys/power/mem_sleep").write_text("s2idle")
+
+
+def counts():
+    """Interrupts so far of everything that can end a sleep."""
+    return {l.split(":")[0].strip(): (sum(map(int, l.split()[1:9])), l.split()[-1]) for l in read("/proc/interrupts").splitlines() if re.search(r"mt-eint|mt6358-irq|mt6370", l)}
+
+
+def sleep(seconds):
+    """Sleeps for at most that long. Returns "clock", "button", "charger", "other" or an error."""
+    battery = P("/sys/class/power_supply/battery/charge_counter"); before = plugged()
+    ALARM.write_text("0"); ALARM.write_text(f"+{int(seconds)}")
+    MARK.touch(); os.sync(); seen = counts()
+    began, charge = time.clock_gettime(time.CLOCK_BOOTTIME), int(read(battery))
+    try: P("/sys/power/state").write_text("freeze"); why = None
+    except OSError as e: why = f"error {e}"
+    slept, used = time.clock_gettime(time.CLOCK_BOOTTIME) - began, charge - int(read(battery))
+    MARK.unlink(missing_ok=True); ALARM.write_text("0"); os.sync()
+    time.sleep(.2); rang = sorted({n for k, (c, n) in counts().items() if c != seen.get(k, (0,))[0]})
+    why = why or ("button" if "mtk-pmic-keys" in rang else "clock" if slept >= seconds - 2 else "charger" if plugged() != before else "other")
+    if why == "other" and slept < 1: why = "error: the chip did not go down"
+    log(f"slept {slept:.0f} of {seconds:.0f} s, {read(MODULE / 'slices')} in a row, {used * 3.6 / max(slept, 1):.0f} mA, woken by {why} ({", ".join(rang)})")
+    return why
+
+
+def main():
+    if MARK.exists(): log("the last sleep did not end well; staying off"); return
+    os.sched_setaffinity(0, {0})                         # the chip only goes down from the first core
+    radios, since, failed = Radios(), None, 0
+    while failed < 3:
+        kept, why = settings(), busy()
+        if why:
+            if TEST: print("not now:", why); return
+            since = None; time.sleep(5); continue
+        since = since or time.monotonic()
+        if not TEST and time.monotonic() - since < kept["wait"]: time.sleep(5); continue
+        prepare(); radios.off()
+        try:
+            if busy(): continue
+            alarm = next_alarm()
+            if alarm is not None and alarm < 60: time.sleep(5); continue
+            woken = sleep(min(x for x in (TEST or None, alarm, kept["check"] * 60 or None, 6 * 3600) if x))
+        finally: radios.on()
+        failed = failed + 1 if woken.startswith("error") else 0
+        if woken == "button":
+            time.sleep(1)                                # the press itself may have lit the screen already
+            if dark(): light_up()
+        if TEST: print("woken by", woken); return
+        if woken == "other": time.sleep(5)
+        since = time.monotonic() + (ONLINE - kept["wait"] if woken == "clock" else 0)
+    log("three failed sleeps in a row; stopping")
+
+
+main()

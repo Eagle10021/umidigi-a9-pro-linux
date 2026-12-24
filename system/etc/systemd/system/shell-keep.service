@@ -1,0 +1,11 @@
+[Unit]
+Description=Counts only crashes, not restarts, against the phone's own shell
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/usr/local/sbin/shell-keep
+
+[Install]
+WantedBy=multi-user.target

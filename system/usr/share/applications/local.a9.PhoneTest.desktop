@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Phone Test
+Comment=Tests every part of the phone
+Exec=/usr/local/bin/phone-test
+Icon=utilities-system-monitor
+Categories=Utility;
+StartupWMClass=local.a9.PhoneTest

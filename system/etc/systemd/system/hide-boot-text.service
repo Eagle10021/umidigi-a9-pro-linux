@@ -1,0 +1,10 @@
+[Unit]
+Description=Switch off the layer with the bootloader text
+Before=getty@tty1.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hide-boot-text
+
+[Install]
+WantedBy=multi-user.target

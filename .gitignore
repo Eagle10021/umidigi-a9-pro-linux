@@ -1,0 +1,6 @@
+out/
+backup/
+linux/
+__pycache__/
+boot/animation/letters.h
+apps/icons/out/

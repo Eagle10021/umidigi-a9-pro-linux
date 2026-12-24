@@ -1,0 +1,44 @@
+# The hardware, and what was learned
+
+MediaTek MT6771 (Helio P60), which is close enough to the MT8183 that much of mainline Linux works with small changes.
+
+| Part | Chip | Driver |
+|---|---|---|
+| Graphics | Mali-G72 | panfrost |
+| Screen and touch | FocalTech FT8719, 1080 x 2340 | simpledrm on the bootloader's picture, edt-ft5x06 |
+| Power, sound | MT6358, AW87339 amplifier | mt6358, `a9-sound` |
+| Charger, flashlight | MT6370 | `a9-battery`, leds-mt6370-flash |
+| Light and proximity | STK333x at 0x47 | stk3310, changed |
+| Motion, compass | DA280 at 0x26, MMC5603 at 0x30 | da280, mmc5633 |
+| Thermometer | FM78100 at 0x44 | `thermometer`, talks to it directly |
+| Wi-Fi, Bluetooth, FM | MT6631 | MediaTek's driver, moved to 7.3 |
+| Storage | UFS | ufs-mediatek, changed |
+
+## Things that cost time
+
+- **Graphics above 698 MHz** switches the chip to a 26 MHz clock and leaves it there, while Linux still reports 800. The two highest steps are removed in the hardware description.
+- **Processor cores that are switched off do not come back** until a restart. Do not use them to save power; it saves nothing measurable.
+- **The bootloader** needs both the hardware description and its overlay as tables, the phone's own signature block after the image, and no `ramoops` entry under reserved memory.
+- **The overlay in `dtbo`** is merged by the bootloader in a normal start, and it gives up if a part the overlay names is missing. `boot/make-images.py` adds empty placeholders for them.
+- **USB** only came up with `mediatek,u3p-dis-msk = <1>`.
+- **Wi-Fi at 5 GHz** needs the phone's calibration written to the driver before it is switched on.
+- **The kernel's own heat control** did not limit anything at first: `speed-guard` does, and holds about 70 °C under full load.
+- **GTK 4.18 programs crash** on Denial 0.7's newer graphics protocol. `apps/gtk-dmabuf-fix.c` lowers the version they are offered.
+- **Debian 13's Mesa (25.0) crashed** while drawing now and then. Mesa 26.1.6 has not, so far. It is not included here; `/etc/denial/session.conf` uses it if it is in `/opt/mesa-26.1.6` and the file `/etc/denial/new-mesa` exists.
+
+## Write protection
+
+The kernel refuses to write anywhere on the internal storage except `boot`, `recovery` and `userdata`. Those places are listed as block numbers in the hardware description (`a9,writable` in `mt6771-umidigi-a9-pro.dts`), taken from the tested 64 GB phone. **A phone with another partition layout needs other numbers**, otherwise the wrong area is writable. Compare them with your own before starting Linux for the first time:
+
+    adb shell su -c 'for p in boot recovery userdata; do n=$(basename $(readlink -f /dev/block/by-name/$p)); echo $p $(cat /sys/class/block/$n/start) $(cat /sys/class/block/$n/size); done'
+
+`tools/write-recovery.sh` does this comparison too and stops if they differ.
+
+## Known problems
+
+- **Deep sleep** (`a9-sleep`) draws about 150 mA instead of 270. The storage used to fail when a write was still under way as sleep began: its interrupt never arrived, and Linux reset the storage after 30 seconds. Now everything under way finishes first and new requests wait. That passed 31 minutes of sleeps, up to 16 minutes long, with constant writing, on the cable. Long sleeps on battery are untested, so it stays off.
+- Fast charging up to 2 A is built, limited by temperature, and has never been used with a real wall charger.
+- A restart now and then takes about 50 seconds, because the bootloader records a crash when the storage is not left awake.
+- The thermometer reads a hand a few degrees too low.
+- Only one of the two microphones is loud enough.
+- The USB menu asks what a cable should do. Charging another phone needs a kernel change that is not in here yet.

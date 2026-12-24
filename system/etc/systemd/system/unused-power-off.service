@@ -1,0 +1,10 @@
+[Unit]
+Description=Switch off unused parts of the chip
+After=getty@tty1.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/unused-power-off
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Shows new screenshots with buttons to edit or delete them
+StartLimitIntervalSec=0
+
+[Service]
+# For the picture viewer it opens
+Environment=WAYLAND_DISPLAY=wayland-1 XDG_SESSION_TYPE=wayland GSK_RENDERER=ngl GTK_A11Y=none LD_PRELOAD=/usr/local/lib/a9/gtk-dmabuf-fix.so
+KillMode=process
+ExecStart=/usr/local/bin/shot-preview
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

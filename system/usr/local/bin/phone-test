@@ -1,0 +1,466 @@
+#!/usr/bin/python3
+"""Phone Test: one page for every part of the phone, each with a "Works" or "Doesn't work" answer."""
+import itertools, json, math, os, pathlib, random, struct, subprocess, sys, tempfile, threading, time, wave
+sys.path.insert(0, "/usr/local/lib/a9")
+from a9ui import *
+from gi.repository import Graphene
+STORE = pathlib.Path.home() / ".local/state/phone-test.json"
+CARD = "alsa_card.platform-sound"
+WAITING = [("Cameras", "Kept off to stay cool"),
+           ("Calls and mobile data", "Kept off")]
+
+
+def norm(v): n = math.sqrt(sum(x * x for x in v)) or 1; return [x / n for x in v]
+def cross(a, b): return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def beep(path, notes=(660, 880, 1100), left=1, right=1, loud=.35):
+    """A short tune, softly started and ended."""
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+        for f in notes:
+            n = 12000
+            w.writeframes(b"".join(struct.pack("<2h", int(v * left), int(v * right)) for v in
+                          (32767 * loud * math.sin(2 * math.pi * f * i / 48000) * min(1, i / 900, (n - i) / 900) for i in range(n))))
+
+
+class Test:
+    """One page. build() returns its widgets, tick() runs while the page is open, stop() when it closes."""
+    title, about, every, still = "", "", 0, False
+    def __init__(self, app): self.app = app
+    def build(self): return []
+    def tick(self): pass
+    def stop(self): pass
+
+
+class Screen(Test):
+    title, about = "Screen", "Shows full-screen colours. Tap to go on; look for spots, lines and tints."
+    COLOURS = ["#ff0000", "#00ff00", "#0000ff", "#ffffff", "#000000", "ramp"]
+    def build(self): return [button("Show the colours", self.show, "main")]
+    def show(self):
+        self.at = 0
+        self.area = Gtk.DrawingArea(); self.area.set_draw_func(self.draw)
+        self.full = Gtk.Window(application=self.app, child=self.area, transient_for=self.app.window); self.full.fullscreen()
+        tap = Gtk.GestureClick(); tap.connect("released", lambda *_: self.next()); self.area.add_controller(tap); self.full.present()
+    def next(self):
+        self.at += 1
+        if self.at == len(self.COLOURS): self.full.close()
+        else: self.area.queue_draw()
+    def draw(self, area, cr, w, h):
+        c = self.COLOURS[self.at]
+        if c == "ramp":
+            for i in range(32): cr.set_source_rgb(*[i / 31] * 3); cr.rectangle(0, h * i / 32, w, h / 32 + 1); cr.fill()
+        else: cr.set_source_rgb(*rgb(c)); cr.paint()
+
+
+class Touch(Test):
+    title, about, still = "Touch", "Rub every tile until none is left, then put several fingers down at once.", True
+    def build(self):
+        self.done, self.fingers, self.most = set(), {}, 0
+        self.area = Gtk.DrawingArea(vexpand=True, hexpand=True, content_height=300); self.area.set_draw_func(self.draw)
+        c = Gtk.EventControllerLegacy(); c.connect("event", self.event); self.area.add_controller(c)
+        self.count = label("", "value"); return [self.count, self.area]
+    def event(self, c, e):
+        e = e or c.get_current_event()          # the signal's own copy arrives empty in Python
+        if not e: return False
+        k = e.get_event_type(); T = Gdk.EventType
+        if k not in (T.TOUCH_BEGIN, T.TOUCH_UPDATE, T.TOUCH_END, T.TOUCH_CANCEL, T.MOTION_NOTIFY): return False
+        ok, x, y = e.get_position(); root = self.area.get_root()
+        ok2, p = root.compute_point(self.area, Graphene.Point().init(x - root.get_surface_transform()[0], y - root.get_surface_transform()[1]))
+        who = hash(e.get_event_sequence()) if k != T.MOTION_NOTIFY else None
+        if k in (T.TOUCH_END, T.TOUCH_CANCEL): self.fingers.pop(who, None)
+        elif ok and ok2 and who is not None:
+            self.fingers[who] = (p.x, p.y); self.done.add((int(p.x * 6 / self.area.get_width()), int(p.y * 9 / self.area.get_height())))
+        self.most = max(self.most, len(self.fingers))
+        self.count.set_label(f"{len([d for d in self.done if 0 <= d[0] < 6 and 0 <= d[1] < 9])} of 54 tiles, up to {self.most} fingers"); self.area.queue_draw()
+        if "A9_TEST" in os.environ: print(self.count.get_label(), flush=True)
+        return True
+    def draw(self, area, cr, w, h):
+        for i in range(6):
+            for j in range(9):
+                cr.set_source_rgb(*rgb(PINK if (i, j) in self.done else "#3a292d")); cr.rectangle(i * w / 6 + 2, j * h / 9 + 2, w / 6 - 4, h / 9 - 4); cr.fill()
+        for x, y in self.fingers.values(): cr.set_source_rgb(*rgb(CRIMSON)); cr.arc(x, y, 34, 0, 7); cr.fill()
+
+
+class Buttons(Test):
+    title, about, every = "Buttons", "Press volume up, volume down and the side button. A short press of Power switches the screen off and on.", 50
+    KEYS = {115: "Volume up", 114: "Volume down"}
+    def build(self):
+        self.files, self.rows = [], {}
+        for d in pathlib.Path("/sys/class/input").glob("event*"):
+            name = (d / "device/name").read_text().strip()
+            if name in ("mt6779-keypad", "mtk-pmic-keys"):
+                self.files.append(os.open(f"/dev/input/{d.name}", os.O_RDONLY | os.O_NONBLOCK))
+        self.list = box(gap=10)
+        for n in ("Volume up", "Volume down", "Side button", "Power"): self.row(n)
+        return [self.list]
+    def row(self, n):
+        t = label(n, "value", align=0); t.set_hexpand(True); s = label("Not pressed yet", "dim"); self.rows[n] = [s, 0]; self.list.append(box(t, s, across=True, classes=("row",)))
+    def tick(self):
+        for f in self.files:
+            try: data = os.read(f, 24 * 64)
+            except BlockingIOError: continue
+            for i in range(0, len(data), 24):
+                kind, code, value = struct.unpack("HHi", data[i + 16:i + 24])
+                if kind != 1 or value == 2: continue
+                r = self.rows[self.KEYS.get(code, "Power" if code == 116 else "Side button")]; r[1] += value
+                r[0].set_label("Held down" if value else f"Works, {r[1]} press{'es' if r[1] != 1 else ''}"); r[0].remove_css_class("dim"); r[0].add_css_class("ok")
+    def stop(self):
+        for f in self.files: os.close(f)
+
+
+class Sound(Test):
+    port = "Speaker"
+    def build(self):
+        self.volume = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 5, 100, 5); self.volume.set_value(60); self.info = label("", "dim")
+        return [label("Loudness", "dim"), self.volume, button("Play a tune", lambda: self.play(), "main"), *self.more(), self.info]
+    def more(self): return []
+    def play(self, left=1, right=1):
+        self.info.set_label("Playing"); level = self.volume.get_value()
+        def work():
+            f = pathlib.Path(tempfile.gettempdir()) / "phone-test.wav"; beep(f, left=left, right=right)
+            output(self.port); sh("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{level / 100:.2f}"); sh("pw-play", str(f)); f.unlink()
+        later(work, lambda r: self.info.set_label(f"Could not play: {r}" if isinstance(r, Exception) else ""))
+    def stop(self): later(lambda: output("Speaker"))
+
+
+SWITCHING = threading.Lock()
+
+
+def output(port):
+    names = [l.strip() for l in sh("pactl", "list", "cards").splitlines() if l.strip().startswith("HiFi") and port in l.split(": ")[0]]
+    if not names: raise RuntimeError(f"no {port.lower()} output")
+    with SWITCHING:
+        sh("pactl", "set-card-profile", CARD, names[0].split(": ")[0])
+        for _ in range(60):             # the new output needs a moment; playing before that fails
+            if port in sh("pactl", "get-default-sink"): return
+            time.sleep(.05)
+    raise RuntimeError(f"the {port.lower()} did not switch on")
+
+
+class Speaker(Sound): title, about = "Speaker", "A short tune from the loudspeaker at the bottom."
+class Earpiece(Sound): title, about, port = "Earpiece", "Hold the top of the phone to your ear. It is meant to be quiet.", "Earpiece"
+class Headphones(Sound):
+    title, about, port, every = "Headphones", "Plug headphones into the round socket, then play left and right.", "Headphones", 500
+    def more(self):
+        self.plug = label("", "value")
+        return [box(button("Left only", lambda: self.play(1, 0)), button("Right only", lambda: self.play(0, 1)), across=True, even=True), self.plug]
+    def tick(self):
+        try: on = "values=on" in sh("amixer", "-c", "A9Pro", "cget", "iface=CARD,name=Headphones Jack")
+        except RuntimeError: return
+        self.plug.set_label("Plugged in" if on else "Nothing plugged in")
+
+
+class Mics(Test):
+    title, about, every = "Microphones", "Talk and watch the bar. Then record three seconds and play them back.", 60
+    INPUT = {"Main": "AIN0", "Second": "AIN2", "Headset": "AIN1"}
+    def build(self):
+        self.level, self.p, self.kept, self.keep = 0, None, b"", False
+        self.bar = Gtk.ProgressBar(); self.info = label("", "dim"); first = None; row = box(across=True, even=True, gap=8)
+        for n in self.INPUT:
+            b = button(n, lambda on, n=n: on and self.pick(n), toggle=True); row.append(b)
+            if first: b.set_group(first)
+            else: first = b
+        first.set_active(True); self.rec = button("Record and play back", self.record, "main"); return [row, self.bar, self.rec, self.info]
+    def listen(self):
+        def work():
+            p = self.p = subprocess.Popen(["pw-record", "--raw", "--rate", "16000", "--channels", "1", "--format", "s16", "-"], stdout=subprocess.PIPE)
+            while d := p.stdout.read(1600):
+                v = struct.unpack(f"<{len(d) // 2}h", d); self.level = max(self.level * .7, math.sqrt(sum(x * x for x in v) / len(v)))
+                if self.keep: self.kept += d
+            p.wait()
+        later(work)
+    def pick(self, n):
+        def work():
+            if not self.p: self.listen(); time.sleep(1)
+            for side in "LR": sh("amixer", "-q", "-c", "A9Pro", "cset", f"name=PGA {side} Mux", self.INPUT[n])
+        later(work, lambda r: self.info.set_label(str(r) if isinstance(r, Exception) else f"{n} microphone"))
+    def tick(self): self.bar.set_fraction(max(0, min(1, (20 * math.log10(max(self.level, 1) / 32768) + 70) / 60)))
+    def record(self):
+        self.kept, self.keep = b"", True; self.rec.set_sensitive(False); self.info.set_label("Recording: say something")
+        def work():
+            time.sleep(3); self.keep = False; f = pathlib.Path(tempfile.gettempdir()) / "phone-test-voice.wav"
+            with wave.open(str(f), "wb") as w: w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(self.kept)
+            self.kept = b""; GLib.idle_add(self.info.set_label, "Playing it back")
+            try: sh("pw-play", str(f))
+            finally: f.unlink()
+        later(work, lambda r: (self.rec.set_sensitive(True), self.info.set_label(str(r) if isinstance(r, Exception) else "The recording is deleted again.")))
+    def stop(self):
+        if self.p: self.p.terminate()
+        later(lambda: [sh("amixer", "-q", "-c", "A9Pro", "cset", f"name=PGA {s} Mux", "AIN0") for s in "LR"])
+
+
+class Vibration(Test):
+    title, about = "Vibration", "Three strengths and a rhythm."
+    def build(self):
+        self.info = label("", "dim"); go = lambda *a: lambda: later(lambda: sh("hapticctl", *a), lambda r: self.info.set_label(str(r) if isinstance(r, Exception) else ""))
+        beat = lambda: later(lambda: [(sh("hapticctl", "vibrate", str(ms), "1.0"), time.sleep(ms / 1000 + gap)) for ms, gap in ((60, .1), (60, .1), (250, .2), (60, .1), (400, 0))])
+        return [button("Strong", go("vibrate", "500", "1.0"), "main"), box(button("Medium", go("vibrate", "500", "0.6")), button("Light", go("vibrate", "500", "0.4")), across=True, even=True), button("Rhythm", beat), self.info]
+
+
+class Flash(Test):
+    title, about = "Flashlight", "Switches the light on the back on and off."
+    def build(self): return [button("Light", self.set, "main", toggle=True)]
+    def set(self, on): subprocess.run(["sudo", "-n", "/usr/local/bin/side-button", "--flashlight", "on" if on else "off"])
+    def stop(self): self.set(False)
+
+
+class Brightness(Test):
+    title, about = "Brightness", "Move the slider; the screen should follow at once."
+    FILE = pathlib.Path("/sys/class/backlight/panel")
+    def build(self):
+        top = number(self.FILE / "max_brightness", 255); s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 2, 100, 1)
+        s.set_value(number(self.FILE / "brightness", top) / top * 100)
+        s.connect("value-changed", lambda s: sh("busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session", "SetBrightness", "ssu", "backlight", "panel", str(int(s.get_value() / 100 * top))))
+        return [s]
+
+
+class Values(Test):
+    every = 120
+    def build(self): self.value = label("", "big"); self.info = label("", "dim"); return [self.value, *self.more(), self.info]
+    def more(self): return []
+
+
+class Light(Values):
+    title, about = "Light sensor", "Cover the top of the screen, then hold a lamp to it."
+    def tick(self):
+        d = iio("stk3310"); lux = number(d / "in_illuminance_raw", 0) * number(d / "in_illuminance_scale", 1); self.value.set_label(f"{lux:.0f} lux")
+
+
+class Near(Values):
+    title, about, first = "Proximity sensor", "Move your hand over the top of the screen.", None
+    def tick(self):
+        v = number(iio("stk3310") / "in_proximity_raw", 0); self.first = v if self.first is None else min(self.first, v)
+        self.value.set_label("Something is close" if v > self.first + 150 else "Nothing close"); self.info.set_label(f"Reading {v:.0f}")
+
+
+class Motion(Values):
+    title, about, every = "Motion sensor", "Tilt the phone: the ball rolls to the lowest side.", 40
+    def more(self): self.v = (0, 0, 1); self.area = Gtk.DrawingArea(content_height=300, content_width=300, halign=Gtk.Align.CENTER); self.area.set_draw_func(self.draw); return [self.area]
+    def tick(self):
+        self.v = accel(); self.value.set_label(f"{math.sqrt(sum(x * x for x in self.v)):.1f} m/s²"); self.info.set_label("x {:.1f}   y {:.1f}   z {:.1f}".format(*self.v)); self.area.queue_draw()
+    def draw(self, area, cr, w, h):
+        cr.set_source_rgb(*rgb("#2b1e21")); cr.arc(w / 2, h / 2, w / 2, 0, 7); cr.fill(); cr.set_source_rgb(*rgb("#46323a")); cr.set_line_width(3); cr.arc(w / 2, h / 2, 40, 0, 7); cr.stroke()
+        x, y, k = -self.v[0] / 9.81, self.v[1] / 9.81, w / 2 - 34; n = max(1, math.hypot(x, y)); cr.set_source_rgb(*rgb(PINK)); cr.arc(w / 2 + x / n * k, h / 2 + y / n * k, 30, 0, 7); cr.fill()
+
+
+def accel():
+    d = iio("da280"); k = number(d / "in_accel_scale", 1); return [number(d / f"in_accel_{a}_raw", 0) * k for a in "xyz"]
+
+
+COMPASS = pathlib.Path.home() / ".local/state/compass.json"
+TRUE_NORTH = -12.8                      # degrees between the compass's north and the map's north where the phone lives
+
+
+def field():
+    """Magnetic field in microtesla as the chip gives it. Its zero is in the middle of the 20-bit range."""
+    d = iio("mmc5603"); k = number(d / "in_magn_scale", 1) * 100; return [(number(d / f"in_magn_{a}_raw", 524288) - 524288) * k for a in "xyz"]
+
+
+def solve(m, v):
+    """Solves a small set of equations."""
+    n = len(v); m = [r[:] + [x] for r, x in zip(m, v)]
+    for i in range(n):
+        p = max(range(i, n), key=lambda r: abs(m[r][i])); m[i], m[p] = m[p], m[i]
+        if abs(m[i][i]) < 1e-9: return None
+        for r in range(n):
+            if r != i: f = m[r][i] / m[i][i]; m[r] = [x - f * y for x, y in zip(m[r], m[i])]
+    return [m[i][n] / m[i][i] for i in range(n)]
+
+
+def learn(samples):
+    """Finds the phone's own magnetism and how the chip is mounted, from (field, up) pairs in many positions.
+    Without the phone's magnetism all fields have the same strength, and the earth's field keeps its angle to "up"."""
+    rows = [[2 * x for x in m] + [1] for m, _ in samples]; right = [sum(x * x for x in m) for m, _ in samples]
+    c = solve([[sum(r[i] * r[j] for r in rows) for j in range(4)] for i in range(4)], [sum(r[i] * q for r, q in zip(rows, right)) for i in range(4)])
+    if not c: return None
+    strength = math.sqrt(max(0, c[3] + sum(x * x for x in c[:3]))); best = []
+    if not 20 < strength < 90: return None
+    clean = [([x - o for x, o in zip(m, c)], g) for m, g in samples]
+    off = math.sqrt(sum((math.hypot(*m) - strength) ** 2 for m, _ in clean) / len(clean)) / strength
+    for order in itertools.permutations(range(3)):
+        for signs in itertools.product((1, -1), repeat=3):
+            dips = [sum(signs[i] * m[order[i]] * g[i] for i in range(3)) / strength for m, g in clean]; mean = sum(dips) / len(dips)
+            if mean < 0: best.append((math.sqrt(sum((d - mean) ** 2 for d in dips) / len(dips)), mean, order, signs))      # north of the equator the field points down
+    best.sort(); return {"centre": c[:3], "order": best[0][2], "signs": best[0][3], "strength": strength, "uneven": off, "error": best[0][0], "next": best[1][0], "dip": best[0][1]}
+
+
+def magnet():
+    """Magnetic field in the same directions as the motion sensor, without the phone's own magnetism."""
+    m = field(); f = Compass.found
+    return [f["signs"][i] * (m[f["order"][i]] - f["centre"][f["order"][i]]) for i in range(3)] if f else m
+
+
+class Compass(Values):
+    title, every = "Compass", 60
+    about = "First turn the phone slowly in every direction: onto each side, upside down, and around. Then lay it flat, away from the laptop."
+    NEED = 16
+    try: found = json.loads(COMPASS.read_text())
+    except (OSError, ValueError): found = None
+    def more(self):
+        self.angle, self.e, self.n, self.new = 0, None, None, None
+        if not self.found: self.again()
+        self.area = Gtk.DrawingArea(content_height=300, content_width=300, halign=Gtk.Align.CENTER); self.area.set_draw_func(self.draw)
+        return [self.area, button("Set up again", self.again)]
+    def again(self): self.new = {}
+    def collect(self):
+        g = accel(); size = math.hypot(*g)
+        if abs(size - 9.81) > .6: return                             # only while it is not being shaken
+        up, m = norm(g), field(); place = tuple(round(x * 1.3) for x in up) + tuple(round(x / 25) for x in m)
+        self.new.setdefault(place, []); self.new[place] = (self.new[place] + [(m, up)])[-4:]
+        sides = len({p[:3] for p in self.new}); samples = [x for v in self.new.values() for x in v]
+        self.value.set_label(f"{min(99, 100 * sides // self.NEED)} %"); self.info.set_label("Keep turning it slowly in every direction")
+        if sides >= self.NEED and len(samples) >= 90:
+            r = learn(samples)
+            if r and r["error"] < .15:
+                Compass.found = r; COMPASS.parent.mkdir(parents=True, exist_ok=True); COMPASS.write_text(json.dumps(r)); self.new = None
+            elif len(samples) > 400: self.new = {}
+            (COMPASS.parent / "compass-samples.json").write_text(json.dumps([samples, r]))
+    def tick(self):
+        if self.new is not None: return self.collect()
+        m = magnet(); g = norm(accel()); e = norm(cross(m, g)); n = cross(g, e)
+        self.e = [a * .8 + b * .2 for a, b in zip(self.e or e, e)]; self.n = [a * .8 + b * .2 for a, b in zip(self.n or n, n)]
+        self.angle = math.atan2(self.e[1], self.n[1]) + math.radians(TRUE_NORTH); deg = math.degrees(self.angle) % 360
+        self.value.set_label(f"{deg:.0f}° {('N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW')[round(deg / 45) % 8]}")
+        self.info.set_label("Something magnetic is close" if abs(math.hypot(*m) / self.found["strength"] - 1) > .25 else "Lay it flat" if abs(g[2]) < .8 else "The red end points to true north"); self.area.queue_draw()
+    def draw(self, area, cr, w, h):
+        cr.translate(w / 2, h / 2); cr.set_source_rgb(*rgb("#2b1e21")); cr.arc(0, 0, w / 2, 0, 7); cr.fill(); cr.rotate(-self.angle)
+        for c, s in ((CRIMSON, -1), ("#c9aeb0", 1)): cr.set_source_rgb(*rgb(c)); cr.move_to(-20, 0); cr.line_to(0, s * (w / 2 - 24)); cr.line_to(20, 0); cr.fill()
+
+
+class Gyro(Values):
+    title, about, every = "Gyroscope", "Turn the phone. The phone has no gyroscope chip, so like Android it works the turning out from the compass and the motion sensor.", 40
+    def more(self):
+        self.old, self.rate, self.trail = None, [0, 0, 0], []
+        self.area = Gtk.DrawingArea(content_height=240, hexpand=True); self.area.set_draw_func(self.draw); return [self.area]
+    def tick(self):
+        g = norm(accel()); e = norm(cross(magnet(), g)); now, frame = time.monotonic(), [e, cross(g, e), g]
+        if self.old and now > self.old[0]:
+            dt, b = now - self.old[0], self.old[1]; turn = [0, 0, 0]
+            for u, v in zip(b, frame): turn = [t + c for t, c in zip(turn, cross(v, u))]
+            self.rate = [r * .7 + .3 * math.degrees(t / 2) / dt for r, t in zip(self.rate, turn)]
+        self.old = (now, frame); self.trail = (self.trail + [self.rate])[-120:]
+        self.value.set_label(f"{math.sqrt(sum(r * r for r in self.rate)):.0f}° per second"); self.info.set_label("x {:.0f}   y {:.0f}   z {:.0f}".format(*self.rate)); self.area.queue_draw()
+    def draw(self, area, cr, w, h):
+        cr.set_line_width(4)
+        for a, c in enumerate((PINK, CRIMSON, BLUE)):
+            cr.set_source_rgb(*rgb(c))
+            for i, r in enumerate(self.trail): (cr.line_to if i else cr.move_to)(i * w / 119, h / 2 - max(-1, min(1, r[a] / 300)) * h / 2)
+            cr.stroke()
+
+
+class Thermo(Test):
+    title, about = "Thermometer", "Opens the Thermometer app and measures what is behind the phone."
+    def build(self): return [button("Measure", lambda: subprocess.Popen(["thermometer-app", "--measure"]), "main")]
+
+
+class Radio(Test):
+    every = 3000
+    def build(self): self.info = label("", "value"); self.list = box(gap=8); self.tick(); return [self.info, button("Search", self.search, "main"), self.list]
+    def fill(self, r, empty):
+        while c := self.list.get_first_child(): self.list.remove(c)
+        if isinstance(r, Exception): return self.info.set_label(str(r))
+        self.info.set_label(f"{len(r)} found" if r else empty)
+        for n, v in r[:14]: t = label(n, align=0); t.set_hexpand(True); self.list.append(box(t, label(v, "dim"), across=True, classes=("row",)))
+
+
+class Wifi(Radio):
+    title, about = "Wi-Fi", "Searches for networks nearby."
+    def tick(self):
+        d = pathlib.Path("/sys/class/net/wlan0"); self.info.set_label("Not started" if not d.exists() else "Connected" if (d / "operstate").read_text().strip() == "up" else "On, not connected")
+    def search(self):
+        self.info.set_label("Searching")
+        def work():
+            rows = [l.replace("\\:", " ").split(":") for l in sh("nmcli", "-t", "-f", "SSID,SIGNAL,FREQ", "dev", "wifi", "list", "--rescan", "yes", wait=40).splitlines()]
+            return [(r[0] or "Hidden network", f"{r[1]} %, {'5' if r[2].startswith('5') else '2.4'} GHz") for r in rows if len(r) == 3]
+        later(work, lambda r: self.fill(r, "Nothing found"))
+
+
+class Blue(Radio):
+    title, about = "Bluetooth", "Searches for devices nearby for ten seconds."
+    def tick(self): self.info.set_label("On" if list(pathlib.Path("/sys/class/bluetooth").glob("hci*")) else "Not started")
+    def search(self):
+        self.info.set_label("Searching")
+        def work():
+            sh("bluetoothctl", "--timeout", "10", "scan", "on", wait=20); return [(l.split(" ", 2)[2], "") for l in sh("bluetoothctl", "devices").splitlines() if l.count(" ") >= 2]
+        later(work, lambda r: self.fill(r, "Nothing found"))
+
+
+class Battery(Test):
+    title, about, every = "Battery", "Unplug the cable and plug it in again: within ten seconds it should say so.", 1000
+    B = pathlib.Path("/sys/class/power_supply/battery")
+    def build(self): self.value, self.list = label("", "big"), box(gap=10); return [self.value, self.list]
+    def tick(self):
+        while c := self.list.get_first_child(): self.list.remove(c)
+        if not self.B.exists(): return self.value.set_label("Not started")
+        ma = number(self.B / "current_now", 0) / 1000; self.value.set_label(f"{number(self.B / 'capacity', 0):.0f} %")
+        for n, t in (("State", (self.B / "status").read_text().strip()), ("Cable", "Plugged in" if number(self.B.parent / "usb/online") else "Not plugged in"),
+                     ("Into the battery" if ma >= 0 else "Out of the battery", f"{abs(ma):.0f} mA"), ("Voltage", f"{number(self.B / 'voltage_now', 0) / 1e6:.2f} V")):
+            a = label(n, align=0); a.set_hexpand(True); self.list.append(box(a, label(t, "value"), across=True, classes=("row",)))
+
+
+class Heat(Test):
+    title, about, every, old = "Temperature and load", "How warm the inside is and how hard the processor works.", 1000, None
+    def build(self): self.list = box(gap=10); return [self.list]
+    def tick(self):
+        while c := self.list.get_first_child(): self.list.remove(c)
+        v = list(map(int, pathlib.Path("/proc/stat").read_text().split("\n")[0].split()[1:])); idle, total = v[3] + v[4], sum(v)
+        use = 100 * (1 - (idle - self.old[0]) / max(1, total - self.old[1])) if self.old else 0; self.old = (idle, total)
+        hot = max(number(z / "temp", 0) for z in pathlib.Path("/sys/class/thermal").glob("thermal_zone*")) / 1000
+        mem = {l.split(":")[0]: int(l.split()[1]) for l in pathlib.Path("/proc/meminfo").read_text().splitlines()}
+        for n, t in (("Hottest part", f"{hot:.0f} °C"), ("Processor use", f"{use:.0f} %"), ("Memory in use", f"{(mem['MemTotal'] - mem['MemAvailable']) / 1048576:.1f} of {mem['MemTotal'] / 1048576:.1f} GB")):
+            a = label(n, align=0); a.set_hexpand(True); self.list.append(box(a, label(t, "value"), across=True, classes=("row",)))
+
+
+TESTS = [Screen, Touch, Buttons, Speaker, Earpiece, Headphones, Mics, Vibration, Flash, Brightness, Light, Near, Motion, Gyro, Compass, Thermo, Wifi, Blue, Battery, Heat]
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="local.a9.PhoneTest", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE); self.window = self.timer = self.open = None
+        try: self.answers = json.loads(STORE.read_text())
+        except (OSError, ValueError): self.answers = {}
+
+    def do_command_line(self, line):
+        self.activate(); a = line.get_arguments()
+        if len(a) > 1:
+            for t in TESTS:
+                if t.title.lower() == a[1].lower(): self.show(t)
+        return 0
+
+    def do_activate(self):
+        if self.window: return self.window.present()
+        style(); self.nav = Adw.NavigationView(); self.list = box(gap=8); self.sum = label("", "dim")
+        self.nav.add(self.page("Phone Test", [label("Tap a part, try it, and say whether it works.", "dim"), self.sum, self.list])); self.nav.connect("popped", lambda *_: self.leave())
+        self.window = Adw.ApplicationWindow(application=self, title="Phone Test", content=self.nav, default_width=420, default_height=860)
+        self.window.connect("close-request", lambda *_: (self.leave(), False)[1]); self.fill(); self.window.present()
+
+    def page(self, title, widgets, still=False):
+        inner = box(*widgets, gap=16)
+        for s in ("start", "end", "bottom", "top"): getattr(inner, f"set_margin_{s}")(18)
+        view = Adw.ToolbarView(content=inner if still else Gtk.ScrolledWindow(child=inner, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)); view.add_top_bar(Adw.HeaderBar(title_widget=label(title, "value")))
+        return Adw.NavigationPage(child=view, title=title, can_pop=not still)
+
+    def fill(self):
+        while c := self.list.get_first_child(): self.list.remove(c)
+        for t in TESTS:
+            a = self.answers.get(t.title); n = label(t.title, align=0); n.set_hexpand(True)
+            b = Gtk.Button(child=box(n, label({True: "Works", False: "Doesn't work"}.get(a, "Not tested"), {True: "ok", False: "bad"}.get(a, "dim")), across=True)); b.add_css_class("row")
+            b.connect("clicked", lambda _, t=t: self.show(t)); self.list.append(b)
+        self.list.append(label("Not working on Linux yet", "dim", align=0))
+        for n, why in WAITING: self.list.append(box(label(n, align=0), label(why, "dim", align=0), gap=2, classes=("row",)))
+        good = sum(self.answers.get(t.title) is True for t in TESTS); self.sum.set_label(f"{good} of {len(TESTS)} parts work" if self.answers else "")
+
+    def show(self, kind):
+        self.leave(); t = self.open = kind(self)
+        def answer(v): self.answers[t.title] = v; STORE.parent.mkdir(parents=True, exist_ok=True); STORE.write_text(json.dumps(self.answers)); self.nav.pop()
+        self.nav.push(self.page(t.title, [label(t.about, "dim"), *t.build(), box(button("Works", lambda: answer(True)), button("Doesn't work", lambda: answer(False)), across=True, even=True)], t.still))
+        if t.every:
+            t.tick(); self.timer = GLib.timeout_add(t.every, lambda: (t.tick(), True)[1])
+
+    def leave(self):
+        if self.timer: GLib.source_remove(self.timer); self.timer = None
+        if self.open: self.open.stop(); self.open = None; self.fill()
+
+
+App().run(sys.argv)

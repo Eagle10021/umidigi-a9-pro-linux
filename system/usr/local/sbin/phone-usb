@@ -1,0 +1,340 @@
+#!/usr/bin/python3
+"""What happens when something is plugged into the phone: who charges, and what the cable is used for.
+
+phone-usb run                                   the service
+phone-usb show                                  everything as JSON
+phone-usb charge self|other                     who gets the power
+phone-usb mode power|files|internet|share       files: open the other phone's, or show ours to a computer
+phone-usb tailscale on|off                      for what is plugged in now
+phone-usb remember on|off
+phone-usb menu                                  opens the menu again
+phone-usb set menu|tailscale on|off, set stop_at 10..50, forget ID
+
+A new phone starts with power only: nothing is shared until it is chosen."""
+import json, os, pathlib, re, socket, struct, subprocess, sys, threading, time
+
+ROOT = pathlib.Path(os.environ.get("PHONE_USB_ROOT", "/"))
+TEST = ROOT != pathlib.Path("/")
+RUN, KEPT = ROOT / "run/phone-usb", ROOT / "etc/phone-usb.json"
+PORT, PARTNER = ROOT / "sys/class/typec/port0", ROOT / "sys/class/typec/port0-partner"
+DEVICES, UDCS, GADGET = ROOT / "sys/bus/usb/devices", ROOT / "sys/class/udc", ROOT / "sys/kernel/config/usb_gadget/a9"
+SOCKET, STATE = RUN / "sock", RUN / "state.json"
+DEFAULT = {"menu": True, "tailscale": False, "stop_at": 20, "remembered": {}}
+PHONE_MODES, COMPUTER_MODES = ("power", "files", "internet", "share"), ("power", "files", "share")
+NAME = socket.gethostname().split(".")[0].capitalize()       # the phone's own name, as set with hostnamectl
+CABLE, HERE, THERE = "usb0", "172.16.42.1", "172.16.42.2"
+
+
+def say(*text): print(*text, flush=True)
+def read(path, other=""):
+    try: return path.read_text().strip()
+    except (OSError, UnicodeDecodeError): return other
+def write(path, text):
+    try: path.write_text(str(text)); return True
+    except OSError as error: say(path.name, "=", text, "refused:", error); return False
+def chosen(path):
+    """The word in brackets, as in '[source] sink'."""
+    text = read(path); found = re.search(r"\[(\w+)\]", text); return found[1] if found else text
+def run(*command, **more):
+    if TEST: say("run:", *command); return subprocess.CompletedProcess(command, 0, "", "")
+    try: return subprocess.run(command, capture_output=True, text=True, timeout=more.pop("timeout", 15), **more)
+    except (OSError, subprocess.TimeoutExpired) as error: return subprocess.CompletedProcess(command, 1, "", str(error))
+
+
+def wait_for(test, seconds):
+    end = time.monotonic() + seconds
+    while not (done := test()) and time.monotonic() < end: time.sleep(.1)
+    return done
+
+
+def phone():
+    """The phone on the cable while this one plays the computer, or None. Sticks, keyboards and hubs are left alone."""
+    for device in sorted(DEVICES.glob("*-*")):
+        if ":" in device.name or read(device / "bDeviceClass") == "09": continue
+        kinds = [tuple(read(i / f) for f in ("bInterfaceClass", "bInterfaceSubClass", "bInterfaceProtocol")) for i in DEVICES.glob(device.name + ":*")]
+        labels = " ".join(read(i / "interface") for i in DEVICES.glob(device.name + ":*"))
+        others = {"03", "08", "0e", "01"}                     # input, storage, video, sound
+        if not (("06", "01", "01") in kinds or ("ff", "42", "01") in kinds or "MTP" in labels or
+                (read(device / "idVendor") in PHONES and not others & {k[0] for k in kinds})): continue
+        name = re.sub(r"[^\w .,+()'-]", "", read(device / "product")).strip()[:40]
+        maker = re.sub(r"[^\w .-]", "", read(device / "manufacturer")).strip()[:20]
+        serial = read(device / "serial")
+        ident = ":".join((read(device / "idVendor"), serial)) if len(serial) > 3 else ""
+        return {"path": device, "name": name or maker, "id": ident}
+
+
+# Google, Samsung, Xiaomi, Motorola, OnePlus, Apple, Huawei, Sony, LG, MediaTek, Nothing/Qualcomm, Oppo, vivo
+PHONES = set("18d1 04e8 2717 22b8 2a70 05ac 12d1 0fce 1004 0e8d 05c6 22d9 2d95".split())
+
+
+def answer_dhcp(stop, dns):
+    """Gives the one device on the cable its address, with this phone as the way out."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, CABLE.encode()); s.bind(("", 67)); s.settimeout(1)
+        while not stop.is_set():
+            try: packet = s.recv(1500)
+            except TimeoutError: continue
+            except OSError: stop.wait(1); continue
+            if reply := dhcp_reply(packet, dns):
+                try: s.sendto(reply, ("255.255.255.255", 68))
+                except OSError as error: say("DHCP:", error)
+
+
+def dhcp_reply(packet, dns):
+    if len(packet) < 244 or packet[0] != 1 or packet[236:240] != b"\x63\x82\x53\x63": return
+    options, at = {}, 240
+    while at + 1 < len(packet) and packet[at] != 255:
+        if packet[at] == 0: at += 1; continue
+        size = packet[at + 1]; options[packet[at]] = packet[at + 2:at + 2 + size]; at += 2 + size
+    kind = options.get(53, b"\0")[:1]
+    if kind not in (b"\x01", b"\x03"): return
+    ip = socket.inet_aton
+    if kind == b"\x03" and options.get(54, ip(HERE)) != ip(HERE): return
+    wanted = options.get(50, packet[12:16]); no = kind == b"\x03" and wanted != ip(THERE)
+    head = struct.pack("!BBBB4sHH4s4s4s4s16s192x", 2, 1, 6, 0, packet[4:8], 0, 0x8000, b"\0" * 4, b"\0" * 4 if no else ip(THERE), ip(HERE), b"\0" * 4, packet[28:44])
+    option = lambda code, value: bytes((code, len(value))) + value
+    body = option(53, b"\x06" if no else b"\x02" if kind == b"\x01" else b"\x05") + option(54, ip(HERE))
+    if not no: body += option(1, ip("255.255.255.0")) + option(3, ip(HERE)) + option(51, struct.pack("!I", 3600)) + option(6, b"".join(map(ip, dns)))
+    return head + b"\x63\x82\x53\x63" + body + b"\xff"
+
+
+def rules(tailscale):
+    """Only what comes in from the cable is touched. Without the switch, the own network stays closed to it."""
+    own = "" if tailscale else 'iifname "usb0" oifname "tailscale0" drop; iifname "usb0" ip daddr 100.64.0.0/10 drop; iifname "usb0" ip6 daddr fd7a:115c:a1e0::/48 drop;'
+    return f"""table inet phone_usb {{
+ chain forward {{ type filter hook forward priority -10; policy accept; {own}
+  iifname "usb0" tcp flags syn tcp option maxseg size set rt mtu; oifname "usb0" tcp flags syn tcp option maxseg size set rt mtu; }}
+ chain way_out {{ type nat hook postrouting priority 100; policy accept; ip saddr {THERE} oifname != "usb0" masquerade; }}
+}}
+"""
+
+
+class Usb:
+    GRACE = 3       # seconds a loose plug may be away
+
+    def __init__(self):
+        self.lock = threading.RLock(); self.now = None; self.opens = 0; self.error = ""; self.sharing = None; self.first = True; self.seen = None
+        try: self.kept = {**DEFAULT, **json.loads(KEPT.read_text())}
+        except (OSError, ValueError): self.kept = json.loads(json.dumps(DEFAULT))
+        RUN.mkdir(parents=True, exist_ok=True); self.clear_rules(); self.write_state()
+
+    # what is there
+    def attached(self): return PARTNER.exists()
+    def is_host(self): return chosen(PORT / "data_role") == "host"
+    def giving(self): return chosen(PORT / "power_role") == "source"
+    def connected_to_host(self): return any(read(u / "state") == "configured" for u in UDCS.glob("*"))
+    def battery(self):
+        for supply in (ROOT / "sys/class/power_supply").glob("*"):
+            if read(supply / "type") == "Battery" and read(supply / "scope") != "Device": return int(read(supply / "capacity", "100") or 100)
+        return 100
+
+    # state
+    def save(self):
+        new = KEPT.with_suffix(".new"); new.write_text(json.dumps(self.kept, indent=1)); new.replace(KEPT)
+
+    def state(self):
+        now = self.now and {k: v for k, v in self.now.items() if k != "path"}
+        if now: now |= {"charging": "other" if self.giving() else "self", "modes": PHONE_MODES if now["kind"] == "phone" else COMPUTER_MODES}
+        return {"self": NAME, "connected": now, "open": self.opens, "error": self.error, "settings": {k: self.kept[k] for k in ("menu", "tailscale", "stop_at")},
+                "remembered": [{"id": k, **v} for k, v in self.kept["remembered"].items()]}
+
+    def write_state(self):
+        text = json.dumps(self.state())
+        if text != read(STATE):
+            new = STATE.with_suffix(".new"); new.write_text(text); new.chmod(0o644); new.replace(STATE)
+
+    # switching
+    def role(self, name, want):
+        """Asks the other side to swap; it may refuse."""
+        if chosen(PORT / name) == want: return True
+        return write(PORT / name, want) and bool(wait_for(lambda: chosen(PORT / name) == want, 3))
+
+    def files(self, word):
+        """Tells phone-files what the cable may show: files, net (the cable network alone) or off."""
+        (RUN / "cable").write_text(word)
+
+    def allow(self, on):
+        """Switches the other phone's data off altogether, or on again."""
+        path = self.now.get("path")
+        if path and read(path / "authorized") != ("1" if on else "0"): write(path / "authorized", "1" if on else "0")
+
+    def plugged_in(self):
+        """Finds out what it is. A charger gives neither side and gets no menu."""
+        self.error = ""; unsure = False
+        if not wait_for(lambda: phone() if self.is_host() else self.connected_to_host(), 4) and not self.attached(): return
+        found = phone() if self.is_host() else None
+        if not self.is_host() and read(PARTNER / "supports_usb_power_delivery") == "yes":
+            # A phone may have taken the computer's side. Only from there can its name be read
+            was = self.connected_to_host(); unsure = True
+            if self.role("data_role", "host"):
+                found = wait_for(phone, 4)
+                if not found: self.role("data_role", "device"); was = wait_for(self.connected_to_host, 5) or was
+            if not found and not was: return
+        elif not found and not self.connected_to_host(): return
+        if not self.attached(): return
+        if found: self.now = {"kind": "phone", "name": found["name"], "id": found["id"], "path": found["path"]}
+        elif unsure: self.now = {"kind": "unknown", "name": "", "id": ""}       # a phone or a computer: shares nothing until told
+        else: self.now = {"kind": "computer", "name": "", "id": "computer"}
+        kept = self.kept["remembered"].get(self.now["id"]) if self.now["id"] else None
+        computer = self.now["kind"] == "computer"
+        self.now |= {"remember": bool(kept), "tailscale": kept.get("tailscale", False) if kept else self.kept["tailscale"], "mode": "power"}
+        say("plugged in:", self.now["name"] or self.now["kind"], "remembered" if kept else "new")
+        self.set_mode(kept["mode"] if kept else "files" if computer else "power")
+        if kept and kept.get("charging") == "other": self.charge("other")
+        if self.kept["menu"] and not kept: self.opens += 1
+
+    def pulled_out(self):
+        if self.now: say("pulled out:", self.now["name"] or self.now["kind"])
+        self.stop_sharing(); self.now = None; self.error = ""; self.files("files")
+        if chosen(PORT / "port_type") != "dual": write(PORT / "port_type", "dual")
+
+    def set_mode(self, mode):
+        now = self.now
+        if mode not in (PHONE_MODES if now["kind"] == "phone" else COMPUTER_MODES): raise ValueError("not possible with this device")
+        self.stop_sharing()
+        if now["kind"] != "phone": self.files({"power": "off", "files": "files", "share": "net"}[mode])
+        elif mode in ("files", "internet"):
+            self.files("off"); self.need("host", "The other phone keeps the cable's data side to itself")
+            again = wait_for(phone, 4)
+            if not again: raise RuntimeError("The other phone does not answer. Unlock it and try again")
+            now["path"] = again["path"]; self.allow(True)
+            if mode == "files": self.open_files(now)
+        elif mode == "share":
+            self.need("device", "The other phone does not take internet over the cable"); self.files("net")
+        else:
+            self.files("off")
+            if self.is_host(): self.allow(False)
+        if mode == "share": self.start_sharing(now["tailscale"])
+        now["mode"] = mode
+
+    def need(self, side, otherwise):
+        if not self.role("data_role", side): raise RuntimeError(otherwise)
+
+    def open_files(self, now):
+        """Opens them in the user's file manager. The other phone has to allow it on its own screen."""
+        command = 'for i in 1 2 3 4 5 6 7 8; do uri=$(gio mount -li | sed -n "s/.*activation_root=\\(mtp:[^ ]*\\).*/\\1/p" | head -1); [ -n "$uri" ] && break; sleep 1; done; [ -n "$uri" ] || exit 3; gio mount "$uri"; exec setsid -f nautilus "$uri"'
+        def work():
+            done = run("systemd-run", "--user", "--machine=1000@", "--wait", "--collect", "-q", "-p", "Type=forking", "sh", "-c", command, timeout=30)
+            if done.returncode:
+                with self.lock:
+                    if self.now is now and now["mode"] == "files": self.error = "Choose File transfer on the other phone, then try again"; self.write_state()
+        threading.Thread(target=work, daemon=True).start()
+
+    # sharing the internet
+    def clear_rules(self): run("nft", "delete", "table", "inet", "phone_usb")
+
+    def start_sharing(self, tailscale):
+        self.clear_rules()
+        done = run("nft", "-f", "-", input=rules(tailscale))
+        if done.returncode: raise RuntimeError("Sharing did not start: " + done.stderr.strip()[:80])
+        write(ROOT / "proc/sys/net/ipv4/ip_forward", 1); dns = ["100.100.100.100"] if tailscale else self.dns(); stop = threading.Event(); self.sharing = stop
+        if not TEST: threading.Thread(target=answer_dhcp, args=(stop, dns), daemon=True).start()
+
+    def dns(self):
+        found = re.findall(r"^\d+\.\d+\.\d+\.\d+$", run("sh", "-c", "nmcli -g IP4.DNS device show | tr '|' '\\n' | tr -d ' '").stdout, re.M)
+        return [one for one in dict.fromkeys(found) if not one.startswith(("127.", "100.100."))][:2] or ["1.1.1.1", "9.9.9.9"]
+
+    def stop_sharing(self):
+        if self.sharing: self.sharing.set(); self.sharing = None; self.clear_rules()
+
+    # power
+    def charge(self, who):
+        if who == "other" and self.battery() <= self.kept["stop_at"]: raise RuntimeError(f"{NAME} is at {self.battery()} %, too low to charge others")
+        if not self.role("power_role", "source" if who == "other" else "sink"): raise RuntimeError("The other device does not want to swap")
+
+    def watch_battery(self):
+        if self.now and self.giving() and self.battery() <= self.kept["stop_at"]:
+            say("battery low, no longer charging the other one")
+            if not self.role("power_role", "sink"): write(PORT / "port_type", "sink")
+            self.error = f"Stopped charging the other one at {self.battery()} %"
+
+    # orders
+    def remember(self):
+        if self.now and self.now["remember"] and self.now["id"]:
+            mode = self.now["mode"]
+            if self.now["kind"] == "computer" and mode == "power": mode = "files"      # else the laptop could never reach the phone again
+            self.kept["remembered"][self.now["id"]] = {"name": self.now["name"] or "Computer", "kind": self.now["kind"], "mode": mode,
+                "charging": "other" if self.giving() else "self", "tailscale": self.now["tailscale"]}
+            self.save()
+
+    def order(self, words):
+        with self.lock:
+            self.error = ""
+            try: self.do(words)
+            except (RuntimeError, ValueError, OSError) as error: self.error = str(error); say(*words, "->", error)
+            self.write_state(); return self.state()
+
+    def do(self, words):
+        on = {"on": True, "off": False}
+        match words:
+            case ["show"]: return
+            case ["menu"]: self.opens += 1
+            case ["set", ("menu" | "tailscale") as key, ("on" | "off") as value]: self.kept[key] = on[value]; self.save()
+            case ["set", "stop_at", value] if value.isdigit() and 10 <= int(value) <= 50: self.kept["stop_at"] = int(value); self.save()
+            case ["forget", ident]:
+                self.kept["remembered"].pop(ident, None); self.save()
+                if self.now and self.now["id"] == ident: self.now["remember"] = False
+            case [("charge" | "mode" | "tailscale" | "remember"), *_] if not self.now: raise RuntimeError("Nothing is plugged in")
+            case ["charge", ("self" | "other") as who]: self.charge(who); self.remember()
+            case ["mode", mode]:
+                try: self.set_mode(mode)
+                except RuntimeError:
+                    problem = sys.exc_info()[1]
+                    if mode != "power": self.set_mode("power")
+                    raise problem
+                self.remember()
+            case ["tailscale", ("on" | "off") as value]:
+                self.now["tailscale"] = on[value]
+                if self.now["mode"] == "share": self.stop_sharing(); self.start_sharing(on[value])
+                self.remember()
+            case ["remember", ("on" | "off") as value]:
+                if not self.now["id"]: raise RuntimeError("It gives no name or number to recognise it by")
+                self.now["remember"] = on[value]
+                if on[value]: self.remember()
+                else: self.kept["remembered"].pop(self.now["id"], None); self.save()
+            case _: raise ValueError("unknown order")
+
+    def look(self):
+        """Once a second. A loose plug that comes back within three seconds is the same visit."""
+        with self.lock:
+            if self.attached():
+                if self.now is None and self.seen is None: self.seen = time.monotonic(); self.plugged_in()
+                elif self.now is None and time.monotonic() - self.seen > 5 and (self.connected_to_host() or phone()): self.plugged_in()
+                self.gone = None; self.watch_battery()
+            elif self.seen is not None:
+                self.gone = getattr(self, "gone", None) or time.monotonic()
+                if self.now is None or time.monotonic() - self.gone > self.GRACE: self.pulled_out(); self.seen = self.gone = None
+            self.write_state()
+
+
+def serve():
+    usb = Usb(); usb.files("files"); SOCKET.unlink(missing_ok=True)
+    with socket.socket(socket.AF_UNIX) as s:
+        s.bind(str(SOCKET)); SOCKET.chmod(0o660)
+        if not TEST: os.chown(SOCKET, 0, 1000)
+        s.listen(4); say("ready")
+        def answer():
+            while True:
+                one, _ = s.accept()
+                with one:
+                    try:
+                        one.settimeout(3); words = json.loads(one.makefile().readline(500)); one.sendall((json.dumps(usb.order(words)) + "\n").encode())
+                    except (OSError, ValueError) as error: say("order:", error)
+        threading.Thread(target=answer, daemon=True).start()
+        while True:
+            try: usb.look()
+            except (OSError, RuntimeError, ValueError) as error:
+                say("look:", error); usb.error = str(error); usb.write_state()
+            time.sleep(1)
+
+
+def main():
+    if sys.argv[1:] == ["run"]: return serve()
+    if not sys.argv[1:] or sys.argv[1] in ("-h", "--help"): sys.exit(__doc__)
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(25); s.connect(str(SOCKET)); s.sendall((json.dumps(sys.argv[1:]) + "\n").encode()); state = json.loads(s.makefile().readline())
+    print(json.dumps(state)); sys.exit(1 if state["error"] and sys.argv[1] != "show" else 0)
+
+
+if __name__ == "__main__": main()

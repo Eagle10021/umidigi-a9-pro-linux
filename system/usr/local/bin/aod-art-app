@@ -1,0 +1,130 @@
+#!/usr/bin/python3
+"""AOD Art: chooses pictures for the always-on display and how they are drawn there."""
+import json, pathlib, shutil, struct, subprocess, sys
+sys.path.insert(0, "/usr/local/lib/a9")
+STORE = pathlib.Path.home() / ".local/share/aod-art"
+SIZE = 960                                              # Denial shows it at this size, on a screen 1080 wide
+
+
+def load():
+    try: return json.loads((STORE / "pictures.json").read_text())
+    except (OSError, ValueError): return {"minutes": 5, "pictures": []}
+
+
+def drawn(path, style, light):
+    """The picture as it goes on the screen: whole, on black. Outline keeps only the edges, as bright lines."""
+    from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps
+    p = ImageOps.exif_transpose(Image.open(path)).convert("RGBA")
+    p.thumbnail((SIZE, SIZE), Image.LANCZOS)
+    flat = Image.new("RGBA", p.size, (0, 0, 0, 255)); flat.alpha_composite(p); p = flat.convert("RGB")
+    if style == "outline":
+        soft = p.filter(ImageFilter.GaussianBlur(1.6))
+        edge = ImageChops.difference(soft, p.filter(ImageFilter.GaussianBlur(4))).convert("L")
+        edge = ImageOps.autocontrast(edge, cutoff=(0, 1)).point(lambda v: min(255, max(0, v - 34) * 2))
+        p = ImageChops.multiply(Image.merge("RGB", [edge] * 3), Image.blend(ImageOps.autocontrast(soft), Image.new("RGB", p.size, "white"), .55))
+    p = ImageEnhance.Brightness(p).enhance(light)
+    out = Image.new("RGB", (SIZE, SIZE)); out.paste(p, ((SIZE - p.width) // 2, (SIZE - p.height) // 2))
+    return out
+
+
+def apply(s):
+    """Writes the pictures that are switched on for the program that shows them, and starts it again."""
+    STORE.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for e in s["pictures"]:
+        if e["on"] and (STORE / e["file"]).exists():
+            r = drawn(STORE / e["file"], e["style"], e["light"]).convert("RGBA")
+            red, green, blue, alpha = r.split()
+            from PIL import Image
+            t = STORE / f"{n}.part"; t.write_bytes(struct.pack("II", *r.size) + Image.merge("RGBA", (blue, green, red, alpha)).tobytes()); t.replace(STORE / f"{n}.raw"); n += 1
+    while (STORE / f"{n}.raw").exists(): (STORE / f"{n}.raw").unlink(); n += 1
+    (STORE / "minutes").write_text(str(s["minutes"]))
+    (STORE / "pictures.json").write_text(json.dumps(s, indent=1))
+    subprocess.run(["systemctl", "--user", "restart", "aod-art"])
+
+
+def add(s, path):
+    STORE.mkdir(parents=True, exist_ok=True)
+    path = pathlib.Path(path); n = 1
+    while (STORE / f"picture-{n}{path.suffix.lower()}").exists(): n += 1
+    to = STORE / f"picture-{n}{path.suffix.lower()}"; shutil.copy(path, to)
+    s["pictures"].append({"file": to.name, "on": True, "style": "dimmed", "light": 1.0})
+
+
+if len(sys.argv) > 2 and sys.argv[1] == "--add":
+    s = load()
+    for f in sys.argv[2:]: add(s, f)
+    apply(s); sys.exit()
+
+from a9ui import *
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="local.a9.AodArt"); self.window, self.s, self.wait = None, load(), 0
+
+    def do_activate(self):
+        if self.window: return self.window.present()
+        style()
+        self.list = box(gap=14)
+        self.time = Gtk.DropDown.new_from_strings(["Every minute", "Every 5 minutes", "Every 15 minutes", "Every hour"]); self.time.set_selected({1: 0, 5: 1, 15: 2, 60: 3}.get(self.s["minutes"], 1))
+        self.time.connect("notify::selected", lambda *_: self.change(minutes=(1, 5, 15, 60)[self.time.get_selected()]))
+        page = box(button("Add a picture", self.choose, "main"), label("Pictures appear below the clock while the phone is locked and the screen is off.", "dim"),
+                   self.list, label("Next picture", "dim"), self.time, gap=16)
+        for side in ("start", "end", "bottom"): getattr(page, f"set_margin_{side}")(20)
+        view = Adw.ToolbarView(content=Gtk.ScrolledWindow(child=page, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True))
+        view.add_top_bar(Adw.HeaderBar(title_widget=label("AOD Art", "value")))
+        self.window = Adw.ApplicationWindow(application=self, title="AOD Art", content=view, default_width=420, default_height=860)
+        self.fill(); self.window.present()
+
+    def change(self, **new):
+        self.s.update(new); self.save()
+
+    def save(self):
+        """Waits until the last change, so moving the slider does not start this for every step."""
+        if self.wait: GLib.source_remove(self.wait)
+        def go():
+            self.wait = 0; s = json.loads(json.dumps(self.s)); later(lambda: apply(s)); return False
+        self.wait = GLib.timeout_add(500, go)
+
+    def fill(self):
+        while c := self.list.get_first_child(): self.list.remove(c)
+        if not self.s["pictures"]: self.list.append(label("No pictures yet. Dark pictures and line art look best.", "dim"))
+        for e in self.s["pictures"]: self.list.append(self.card(e))
+
+    def card(self, e):
+        view = Gtk.Picture(content_fit=Gtk.ContentFit.CONTAIN, height_request=260)
+        def show():
+            def ready(p):
+                if isinstance(p, Exception): return
+                view.set_paintable(Gdk.MemoryTexture.new(p.width, p.height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(p.tobytes()), p.width * 3))
+            later(lambda: drawn(STORE / e["file"], e["style"], e["light"]).resize((480, 480)), ready)
+        def style_is(name):
+            def run(on):
+                if on: e["style"] = name; show(); self.save()
+            return run
+        dim, line = button("Dimmed", style_is("dimmed"), toggle=True), button("Outline", style_is("outline"), toggle=True)
+        line.set_group(dim); (line if e["style"] == "outline" else dim).set_active(True)
+        light = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, .2, 1.6, .05); light.set_value(e["light"])
+        def moved(w): e["light"] = round(w.get_value(), 2); show(); self.save()
+        light.connect("value-changed", moved)
+        on = Gtk.Switch(active=e["on"], valign=Gtk.Align.CENTER)
+        def flip(w, *_): e["on"] = w.get_active(); self.save()
+        on.connect("notify::active", flip)
+        def remove():
+            self.s["pictures"].remove(e); (STORE / e["file"]).unlink(missing_ok=True); self.fill(); self.save()
+        show()
+        return box(view, box(dim, line, across=True, even=True, gap=10), label("Brightness", "dim", align=0), light,
+                   box(label("Show this picture", align=0), Gtk.Box(hexpand=True), on, across=True), button("Remove", remove), classes=("card",))
+
+    def choose(self):
+        images = Gtk.FileFilter(name="Pictures"); [images.add_mime_type(t) for t in ("image/png", "image/jpeg", "image/webp")]
+        def done(d, r):
+            try: files = d.open_multiple_finish(r)
+            except GLib.Error: return
+            for f in files: add(self.s, f.get_path())
+            self.fill(); self.save()
+        d = Gtk.FileDialog(title="Choose pictures", default_filter=images); d.open_multiple(self.window, None, done)
+
+
+App().run(None)

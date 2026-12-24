@@ -1,0 +1,14 @@
+#!/usr/bin/python3
+"""Reads this phone's own factory calibration of the infrared thermometer (four numbers in the proinfo partition) for the thermometer program."""
+import json, os
+with open("/dev/disk/by-partlabel/proinfo", "rb") as part:
+    data = part.read(136)
+try:
+    ntc, mems, offset, gain = (int(data[at:at + 4].hex()) for at in (114, 120, 126, 132))     # decimal digits, two a byte
+except ValueError:
+    raise SystemExit("this phone's thermometer calibration was not understood")
+if not (9000000 < ntc < 13000000 and 80000000 < mems < 120000000 and 40000000 < offset < 60000000 and 40000000 < gain < 60000000):
+    raise SystemExit("this phone's thermometer calibration is not plausible")
+with open("/run/thermometer.json.new", "w") as out:
+    json.dump({"ntc": ntc, "mems": mems // 10, "offset": (offset - 50000000) / 100, "gain": (500000 - gain / 100) / 10000}, out)
+os.chmod(out.name, 0o644); os.replace(out.name, "/run/thermometer.json")

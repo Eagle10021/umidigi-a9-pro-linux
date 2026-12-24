@@ -1,0 +1,34 @@
+#!/bin/sh
+# Starts the chip for Wi-Fi and Bluetooth. Its firmware and this phone's own calibration come from the phone's Android partitions.
+m=/usr/local/lib/a9
+load() { for x; do grep -q "^$(echo $x | tr - _) " /proc/modules || insmod $m/$x.ko || exit 1; done; }
+load rfkill cfg80211 btif wmt_drv
+grep -q "^wmt_chrdev_wifi " /proc/modules || insmod $m/wmt_chrdev_wifi.ko WIFI_major=221 || exit 1	# its own number belongs to spi
+load wlan_drv_gen3
+for i in $(seq 1 50); do [ -e /dev/wmtWifi ] && break; sleep 0.2; done
+# The radio's own calibration, in one piece; without it there is no 5 GHz
+{ printf 'WR-BUF:NVRAM'; head -c 1024 /mnt/vendor/nvdata/APCFG/APRDEB/WIFI; } | dd of=/dev/wmtWifi bs=1036 iflag=fullblock 2>/dev/null || echo "calibration not taken"
+echo 1 > /dev/wmtWifi || exit 1
+for i in $(seq 1 50); do [ -e /sys/class/net/wlan0 ] && break; sleep 0.2; done
+iw reg set "$(cat /etc/wifi-country 2>/dev/null || echo 00)" 2>/dev/null    # two letters, such as DE; 00 is the careful world setting
+load bluetooth rfcomm bnep hidp hci_stp
+for i in $(seq 1 25); do [ -e /sys/class/bluetooth/hci0 ] && break; sleep 0.2; done
+# The phone's own Bluetooth address; without it every phone with this chip has the same one.
+# Sent directly, because btmgmt waits forever without a keyboard
+[ -e /sys/class/bluetooth/hci0 ] && timeout 5 python3 - <<'P' || echo "Bluetooth address not set"
+import ctypes, os, socket, struct
+own = open("/mnt/vendor/nvdata/APCFG/APRDEB/BT_Addr", "rb").read(6)
+s = socket.socket(31, socket.SOCK_RAW, 1)
+place = struct.pack("<HHH", 31, 0xffff, 3)                      # the management channel, no particular device
+if ctypes.CDLL(None, use_errno=True).bind(s.fileno(), place, len(place)): raise OSError(ctypes.get_errno(), "bind")
+s.settimeout(3)
+def ask(command, data):
+    s.send(struct.pack("<HHH", command, 0, len(data)) + data)
+    while True:
+        event, _, _, answered, status = struct.unpack("<HHHHB", s.recv(1024)[:9].ljust(9, b"\0"))
+        if event in (1, 2) and answered == command: return status
+ask(0x05, b"\0")                                                  # off first; it refuses a new address while it is on
+raise SystemExit(ask(0x39, own[::-1]))
+P
+systemctl -q is-active bluetooth && systemctl --no-block restart bluetooth
+exit 0

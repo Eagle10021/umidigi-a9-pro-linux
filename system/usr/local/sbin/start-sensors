@@ -1,0 +1,20 @@
+#!/bin/sh
+# Starts the sensors, flashlight, battery measurements, vibration motor, and sound. The chips are the ones found in this phone.
+cd /usr/local/lib/a9 || exit 1
+for m in led-class-flash leds-mt6370-flash stk3310 da280 mmc5633 regulator-haptic a9-sound a9-battery; do
+	grep -q "^$(echo $m | tr - _) " /proc/modules || insmod $m.ko
+done
+bus=/sys/bus/i2c/devices/i2c-1
+[ -e /sys/bus/i2c/devices/1-0047 ] || echo stk3310 0x47 > $bus/new_device	# light, proximity
+[ -e /sys/bus/i2c/devices/1-0026 ] || echo da280 0x26 > $bus/new_device		# motion
+[ -e /sys/bus/i2c/devices/1-0030 ] || echo mmc5603 0x30 > $bus/new_device	# compass
+
+# 47 ms of light per measurement. The sensor service waits that long between two readings; with the chip's default of 0.7 ms it never rests
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	d=$(grep -ls stk3310 /sys/bus/iio/devices/*/name) && break
+	sleep 0.2
+done
+d=${d%/name}
+echo 0.047360 > $d/in_illuminance_integration_time
+echo 1.6 > $d/in_illuminance_scale
+/usr/local/sbin/start-thermometer

@@ -1,0 +1,115 @@
+#!/usr/bin/python3
+"""Thermometer: measures with the infrared sensor on the back. "--measure" starts measuring at once."""
+import json, math, pathlib, subprocess, sys, time
+sys.path.insert(0, "/usr/local/lib/a9")
+from a9ui import *
+STORE = pathlib.Path.home() / ".local/state/thermometer.json"
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="local.a9.Thermometer", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.window, self.now, self.shown, self.busy, self.live = None, None, None, False, None
+        try: s = json.loads(STORE.read_text())
+        except (OSError, ValueError): s = {}
+        self.unit, self.past = s.get("unit", "C"), s.get("past", [])
+
+    def do_command_line(self, line):
+        self.activate()
+        if "--measure" in line.get_arguments(): self.measure()
+        return 0
+
+    def do_activate(self):
+        if self.window: return self.window.present()
+        style()
+        self.dial = Gtk.DrawingArea(content_width=320, content_height=300, hexpand=True); self.dial.set_draw_func(self.draw)
+        self.note = label("Hold the back of the phone 1 to 3 cm from what you want to measure.", "dim")
+        self.go = button("Measure", self.measure, "main")
+        self.keep = button("Keep measuring", self.stream, toggle=True)
+        self.units = button("Show °F" if self.unit == "C" else "Show °C", self.swap)
+        self.list = box(gap=8)
+        page = box(self.dial, self.note, self.go, box(self.keep, self.units, across=True, even=True, gap=10), self.list, gap=16)
+        for side in ("start", "end", "bottom"): getattr(page, f"set_margin_{side}")(20)
+        view = Adw.ToolbarView(content=Gtk.ScrolledWindow(child=page, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True))
+        view.add_top_bar(Adw.HeaderBar(title_widget=label("Thermometer", "value")))
+        self.window = Adw.ApplicationWindow(application=self, title="Thermometer", content=view, default_width=420, default_height=860)
+        self.window.connect("close-request", lambda *_: self.stream(False))
+        self.history(); self.window.present()
+
+    def text(self, c):
+        return f"{c if self.unit == 'C' else c * 9 / 5 + 32:.1f}"
+
+    def draw(self, area, cr, w, h):
+        cx, cy, r = w / 2, h / 2 + 14, min(w / 2 - 18, h / 2 - 18)
+        start, sweep, low, high = math.radians(140), math.radians(260), 0, 50
+        cr.set_line_cap(1); cr.set_line_width(20); cr.set_source_rgb(*rgb("#3a292d")); cr.arc(cx, cy, r, start, start + sweep); cr.stroke()
+        if self.shown is not None:
+            share = max(.004, min(1, (self.shown - low) / (high - low)))
+            a, b = rgb(BLUE), rgb(CRIMSON)
+            for i in range(n := max(1, int(share * 60))):
+                k = i / 59
+                cr.set_source_rgb(*[x + (y - x) * k for x, y in zip(a, b)])
+                cr.arc(cx, cy, r, start + sweep * share * i / n, start + sweep * share * (i + 1) / n); cr.stroke()
+        cr.select_font_face("Noto Sans", 0, 1); cr.set_source_rgb(*rgb("#f7e9ea"))
+        t = "–" if self.shown is None else self.text(self.shown)
+        cr.set_font_size(r * .62); e = cr.text_extents(t); cr.move_to(cx - e.width / 2 - e.x_bearing, cy + r * .16); cr.show_text(t)
+        cr.select_font_face("Noto Sans", 0, 0); cr.set_source_rgb(*rgb(DIM)); cr.set_font_size(r * .2)
+        t = "Measuring" if self.busy else "°" + self.unit; e = cr.text_extents(t); cr.move_to(cx - e.width / 2, cy + r * .5); cr.show_text(t)
+
+    def slide(self, to):
+        """Moves the dial to a new value."""
+        begin = self.shown if self.shown is not None else 0
+        a = Adw.TimedAnimation(widget=self.dial, value_from=0, value_to=1, duration=350, easing=Adw.Easing.EASE_OUT_CUBIC,
+                               target=Adw.CallbackAnimationTarget.new(lambda v: (setattr(self, "shown", begin + (to - begin) * v), self.dial.queue_draw())))
+        self.anim = a; a.play()
+
+    def result(self, line, save):
+        try: surface, sensor, person = (line.split() + ["-"])[:3]; surface = float(surface)
+        except ValueError: return self.fail(line)
+        self.slide(surface)
+        self.note.set_label(f"Skin this warm on a forehead is about {self.text(float(person))} °{self.unit} body temperature. Not a medical reading." if person != "-"
+                            else "Surface temperature. Hold the phone 1 to 3 cm away.")
+        if save:
+            self.past = ([{"at": time.time(), "c": round(surface, 1)}] + self.past)[:20]; self.store(); self.history()
+
+    def fail(self, why): self.note.set_label(f"No reading: {why}")
+
+    def measure(self):
+        if self.busy or self.live: return
+        self.busy = True; self.go.set_sensitive(False); self.dial.queue_draw()
+        def done(r):
+            self.busy = False; self.go.set_sensitive(True); self.dial.queue_draw()
+            self.fail(r) if isinstance(r, Exception) else self.result(r, True)
+        later(lambda: sh("sudo", "-n", "/usr/local/bin/thermometer", "--read"), done)
+
+    def stream(self, on):
+        if self.live: self.live.stdout.close(); self.live = None
+        self.go.set_sensitive(not on)
+        if on:
+            p = self.live = subprocess.Popen(["sudo", "-n", "/usr/local/bin/thermometer", "--stream"], stdout=subprocess.PIPE, text=True, bufsize=1)
+            def follow():
+                try:
+                    for line in p.stdout: GLib.idle_add(lambda l=line: self.live is p and self.result(l, False) and False)
+                except ValueError: pass
+                p.wait()
+            later(follow)
+        return False
+
+    def swap(self):
+        self.unit = "F" if self.unit == "C" else "C"; self.units.set_label("Show °F" if self.unit == "C" else "Show °C")
+        self.dial.queue_draw(); self.store(); self.history()
+
+    def store(self):
+        STORE.parent.mkdir(parents=True, exist_ok=True); STORE.write_text(json.dumps({"unit": self.unit, "past": self.past}))
+
+    def history(self):
+        while c := self.list.get_first_child(): self.list.remove(c)
+        if not self.past: return
+        clear = button("Clear", lambda: (setattr(self, "past", []), self.store(), self.history()))
+        head = label("Earlier readings", "dim", align=0); head.set_hexpand(True); self.list.append(box(head, clear, across=True))
+        for p in self.past[:8]:
+            when = label(time.strftime("%a %H:%M", time.localtime(p["at"])), "dim", align=0); when.set_hexpand(True)
+            self.list.append(box(when, label(f"{self.text(p['c'])} °{self.unit}", "value"), across=True, classes=("row",)))
+
+
+App().run(sys.argv)

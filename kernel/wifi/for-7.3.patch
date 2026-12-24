@@ -1,0 +1,665 @@
+diff -ruN a/common/common_detect/wmt_gpio.c b/common/common_detect/wmt_gpio.c
+--- a/common/common_detect/wmt_gpio.c
++++ b/common/common_detect/wmt_gpio.c
+@@ -14,6 +14,9 @@
+ 
+ #include "wmt_gpio.h"
+ 
++/* The old numbered pins are gone from the kernel, and this board names none here: the pins come from pinctrl. */
++#define wcn_no_gpio(node, name, index)	(-ENOENT)
++
+ /*******************************************************************************
+ *                         C O M P I L E R   F L A G S
+ ********************************************************************************
+@@ -311,7 +314,7 @@
+ 	gpio_ctrl_info.pinctrl_info = devm_pinctrl_get(&pdev->dev);
+ 	if (gpio_ctrl_info.pinctrl_info) {
+ 		for (i = 0; i < GPIO_PIN_ID_MAX; i++) {
+-			gpio_ctrl_info.gpio_ctrl_state[i].gpio_num = of_get_named_gpio(node,
++			gpio_ctrl_info.gpio_ctrl_state[i].gpio_num = wcn_no_gpio(node,
+ 					gpio_pin_name[i], 0);
+ 			if (gpio_ctrl_info.gpio_ctrl_state[i].gpio_num < 0)
+ 				gpio_ctrl_info.gpio_ctrl_state[i].gpio_num = DEFAULT_PIN_ID;
+diff -ruN a/common/common_detect/wmt_gpio.h b/common/common_detect/wmt_gpio.h
+--- a/common/common_detect/wmt_gpio.h
++++ b/common/common_detect/wmt_gpio.h
+@@ -16,7 +16,7 @@
+ #define _WMT_GPIO_H_
+ 
+ #include <linux/of.h>
+-#include <linux/of_gpio.h>
++#include <linux/of.h>
+ #include <linux/pinctrl/consumer.h>
+ #include <linux/pinctrl/pinctrl.h>
+ #include <linux/gpio.h>
+diff -ruN a/common/common_main/core/wmt_exp.c b/common/common_main/core/wmt_exp.c
+--- a/common/common_main/core/wmt_exp.c
++++ b/common/common_main/core/wmt_exp.c
+@@ -60,7 +60,7 @@
+ OSAL_BIT_OP_VAR gBtWifiGpsState;
+ OSAL_BIT_OP_VAR gGpsFmState;
+ UINT32 gWifiProbed;
+-UINT32 gWmtDbgLvl = WMT_LOG_INFO;
++UINT32 gWmtDbgLvl = WMT_LOG_WARN;
+ MTK_WCN_BOOL g_pwr_off_flag = MTK_WCN_BOOL_TRUE;
+ 
+ /*******************************************************************************
+diff -ruN a/common/common_main/include/wmt_exp.h b/common/common_main/include/wmt_exp.h
+--- a/common/common_main/include/wmt_exp.h
++++ b/common/common_main/include/wmt_exp.h
+@@ -40,7 +40,7 @@
+ #define DFT_TAG         "[WMT-DFT]"
+ #endif
+ 
+-//#define DEBUG_LOGGING
++#define DEBUG_LOGGING
+ #ifdef DEBUG_LOGGING
+ 
+ #define WMT_LOUD_FUNC(fmt, arg...) \
+diff -ruN a/include/mtk_rtc.h b/include/mtk_rtc.h
+--- a/include/mtk_rtc.h
++++ b/include/mtk_rtc.h
+@@ -0,0 +1,2 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/* The vendor clock header; nothing in it is needed on this chip. */
+diff -ruN a/include/wcn_compat.h b/include/wcn_compat.h
+--- a/include/wcn_compat.h
++++ b/include/wcn_compat.h
+@@ -93,4 +93,53 @@
+ }
+ #define sched_setscheduler(p, policy, param) wcn_sched_setscheduler(p, policy, param)
+ 
++/* strncpy() is gone from 7.x; same meaning as before: copy, then fill with zeroes. */
++static inline char *wcn_strncpy(char *dst, const char *src, size_t n)
++{
++	size_t i;
++
++	for (i = 0; i < n && src[i]; i++)
++		dst[i] = src[i];
++	for (; i < n; i++)
++		dst[i] = 0;
++	return dst;
++}
++#define strncpy(dst, src, n) wcn_strncpy(dst, src, n)
++
++#include <linux/alarmtimer.h>
++#define alarm_start_relative(alarm, kt)	alarm_start_timer(alarm, kt, true)
++
++/*
++ * Kernel threads have an empty file system of their own since 7.x, so filp_open() finds nothing there.
++ * Open files where process 1, the running system, sees them.
++ */
++#include <linux/fs.h>
++#include <linux/fs_struct.h>
++#include <linux/pid.h>
++#include <linux/sched/task.h>
++static inline struct file *wcn_filp_open(const char *name, int flags, umode_t mode)
++{
++	struct file *file = ERR_PTR(-ENOENT);
++	struct task_struct *task;
++	struct path root = {};
++
++	rcu_read_lock();
++	task = pid_task(find_pid_ns(1, &init_pid_ns), PIDTYPE_PID);
++	if (task)
++		get_task_struct(task);
++	rcu_read_unlock();
++	if (!task)
++		return file;
++	task_lock(task);
++	if (task->fs)
++		get_fs_root(task->fs, &root);
++	task_unlock(task);
++	put_task_struct(task);
++	if (root.mnt) {
++		file = file_open_root(&root, name, flags, mode);
++		path_put(&root);
++	}
++	return file;
++}
++
+ #endif /* _WCN_COMPAT_H */
+diff -ruN a/wlan/gen3/common/debug.c b/wlan/gen3/common/debug.c
+--- a/wlan/gen3/common/debug.c
++++ b/wlan/gen3/common/debug.c
+@@ -365,14 +365,9 @@
+ VOID wlanDbgLogLevelInit(VOID)
+ {
+ 	UINT_32 u4LogLevel = ENUM_WIFI_LOG_LEVEL_OFF;
+-#if DBG
+-	/* Adjust log level to extreme in DBG mode */
+-	wlanDbgSetGlobalLogLevel(ENUM_WIFI_LOG_MODULE_DRIVER, ENUM_WIFI_LOG_LEVEL_EXTREME);
+-	wlanDbgSetGlobalLogLevel(ENUM_WIFI_LOG_MODULE_FW, ENUM_WIFI_LOG_LEVEL_EXTREME);
+-#else
+ 	wlanDbgSetGlobalLogLevel(ENUM_WIFI_LOG_MODULE_DRIVER, ENUM_WIFI_LOG_LEVEL_OFF);
+ 	wlanDbgSetGlobalLogLevel(ENUM_WIFI_LOG_MODULE_FW, ENUM_WIFI_LOG_LEVEL_OFF);
+-#endif /* DBG */
++/* DBG */
+ 
+ 	/* Set driver level first, and set fw log level until fw is ready */
+ 	wlanDbgGetGlobalLogLevel(ENUM_WIFI_LOG_MODULE_DRIVER, &u4LogLevel);
+diff -ruN a/wlan/gen3/include/debug.h b/wlan/gen3/include/debug.h
+--- a/wlan/gen3/include/debug.h
++++ b/wlan/gen3/include/debug.h
+@@ -35,7 +35,7 @@
+ #define BUILD_QA_DBG 0
+ #endif
+ 
+-#define DBG_DISABLE_ALL_LOG             1
++#define DBG_DISABLE_ALL_LOG             0
+ 
+ /*******************************************************************************
+ *                    E X T E R N A L   R E F E R E N C E S
+@@ -64,8 +64,8 @@
+ #define DBG_CLASS_LOUD          BIT(6)
+ #define DBG_CLASS_TEMP          BIT(7)
+ #define DBG_CLASS_MASK          BITS(0, 7)
+-#define DBG_LOG_LEVEL_OFF       (DBG_CLASS_ERROR | DBG_CLASS_WARN | DBG_CLASS_INFO | DBG_CLASS_STATE)
+-#define DBG_LOG_LEVEL_DEFAULT   (DBG_LOG_LEVEL_OFF | DBG_CLASS_EVENT | DBG_CLASS_TRACE)
++#define DBG_LOG_LEVEL_OFF       (DBG_CLASS_ERROR | DBG_CLASS_WARN)
++#define DBG_LOG_LEVEL_DEFAULT   DBG_LOG_LEVEL_OFF
+ #define DBG_LOG_LEVEL_EXTREME   (DBG_LOG_LEVEL_DEFAULT | DBG_CLASS_LOUD | DBG_CLASS_TEMP)
+ 
+ 
+diff -ruN a/wlan/gen3/os/linux/gl_cfg80211.c b/wlan/gen3/os/linux/gl_cfg80211.c
+--- a/wlan/gen3/os/linux/gl_cfg80211.c
++++ b/wlan/gen3/os/linux/gl_cfg80211.c
+@@ -1670,7 +1670,7 @@
+ int mtk_cfg80211_remain_on_channel(struct wiphy *wiphy,
+ 				   struct wireless_dev *wdev,
+ 				   struct ieee80211_channel *chan,
+-				   unsigned int duration, u64 *cookie)
++				   unsigned int duration, u64 cookie)
+ {
+ 	P_GLUE_INFO_T prGlueInfo = NULL;
+ 	INT_32 i4Rslt = -EINVAL;
+@@ -1679,8 +1679,7 @@
+ 	do {
+ 		if ((wiphy == NULL)
+ 		    || (wdev == NULL)
+-		    || (chan == NULL)
+-		    || (cookie == NULL)) {
++		    || (chan == NULL)) {
+ 			break;
+ 		}
+ 
+@@ -1691,7 +1690,6 @@
+ 		DBGLOG(INIT, INFO, "--> %s()\n", __func__);
+ #endif
+ 
+-		*cookie = prGlueInfo->u8Cookie++;
+ 
+ 		prMsgChnlReq = cnmMemAlloc(prGlueInfo->prAdapter, RAM_TYPE_MSG, sizeof(MSG_REMAIN_ON_CHANNEL_T));
+ 
+@@ -1702,7 +1700,7 @@
+ 		}
+ 
+ 		prMsgChnlReq->rMsgHdr.eMsgId = MID_MNY_AIS_REMAIN_ON_CHANNEL;
+-		prMsgChnlReq->u8Cookie = *cookie;
++		prMsgChnlReq->u8Cookie = cookie;
+ 		prMsgChnlReq->u4DurationMs = duration;
+ 
+ 		prMsgChnlReq->ucChannelNum = nicFreq2ChannelNum(chan->center_freq * 1000);
+@@ -1791,7 +1789,7 @@
+ int mtk_cfg80211_mgmt_tx(struct wiphy *wiphy,
+ 			struct wireless_dev *wdev,
+ 			struct cfg80211_mgmt_tx_params *params,
+-			u64 *cookie)
++			u64 cookie)
+ {
+ 	P_GLUE_INFO_T prGlueInfo = NULL;
+ 	INT_32 i4Rslt = -EINVAL;
+@@ -1800,13 +1798,12 @@
+ 	PUINT_8 pucFrameBuf = (PUINT_8) NULL;
+ 
+ 	do {
+-		if ((wiphy == NULL) || (wdev == NULL) || (params == 0) || (cookie == NULL))
++		if ((wiphy == NULL) || (wdev == NULL) || (params == 0))
+ 			break;
+ 
+ 		prGlueInfo = (P_GLUE_INFO_T) wiphy_priv(wiphy);
+ 		ASSERT(prGlueInfo);
+ 
+-		*cookie = prGlueInfo->u8Cookie++;
+ 
+ 		DBGLOG(REQ, INFO, "%s\n", __func__);
+ 
+@@ -1830,7 +1827,7 @@
+ 			break;
+ 		}
+ 
+-		prMsgTxReq->u8Cookie = *cookie;
++		prMsgTxReq->u8Cookie = cookie;
+ 		prMsgTxReq->rMsgHdr.eMsgId = MID_MNY_AIS_MGMT_TX;
+ 
+ 		pucFrameBuf = (PUINT_8) ((ULONG) prMgmtFrame->prPacket + MAC_TX_RESERVED_FIELD);
+diff -ruN a/wlan/gen3/os/linux/gl_cfg80211_compat.c b/wlan/gen3/os/linux/gl_cfg80211_compat.c
+--- a/wlan/gen3/os/linux/gl_cfg80211_compat.c
++++ b/wlan/gen3/os/linux/gl_cfg80211_compat.c
+@@ -19,24 +19,24 @@
+ 
+ /* ---- station (wlan0) ---- */
+ 
+-int wcn_cfg80211_add_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
++int wcn_cfg80211_add_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
+ 			 u8 key_index, bool pairwise, const u8 *mac_addr,
+ 			 struct key_params *params)
+ {
+-	return mtk_cfg80211_add_key(wiphy, ndev, key_index, pairwise, mac_addr, params);
++	return mtk_cfg80211_add_key(wiphy, wdev->netdev, key_index, pairwise, mac_addr, params);
+ }
+ 
+-int wcn_cfg80211_get_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
++int wcn_cfg80211_get_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
+ 			 u8 key_index, bool pairwise, const u8 *mac_addr, void *cookie,
+ 			 void (*callback)(void *cookie, struct key_params *))
+ {
+-	return mtk_cfg80211_get_key(wiphy, ndev, key_index, pairwise, mac_addr, cookie, callback);
++	return mtk_cfg80211_get_key(wiphy, wdev->netdev, key_index, pairwise, mac_addr, cookie, callback);
+ }
+ 
+-int wcn_cfg80211_del_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
++int wcn_cfg80211_del_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
+ 			 u8 key_index, bool pairwise, const u8 *mac_addr)
+ {
+-	return mtk_cfg80211_del_key(wiphy, ndev, key_index, pairwise, mac_addr);
++	return mtk_cfg80211_del_key(wiphy, wdev->netdev, key_index, pairwise, mac_addr);
+ }
+ 
+ int wcn_cfg80211_set_default_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
+@@ -69,25 +69,25 @@
+ 
+ /* ---- P2P ---- */
+ 
+-int wcn_p2p_cfg80211_add_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
++int wcn_p2p_cfg80211_add_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
+ 			     u8 key_index, bool pairwise, const u8 *mac_addr,
+ 			     struct key_params *params)
+ {
+-	return mtk_p2p_cfg80211_add_key(wiphy, ndev, key_index, pairwise, mac_addr, params);
++	return mtk_p2p_cfg80211_add_key(wiphy, wdev->netdev, key_index, pairwise, mac_addr, params);
+ }
+ 
+-int wcn_p2p_cfg80211_get_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
++int wcn_p2p_cfg80211_get_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
+ 			     u8 key_index, bool pairwise, const u8 *mac_addr, void *cookie,
+ 			     void (*callback)(void *cookie, struct key_params *))
+ {
+-	return mtk_p2p_cfg80211_get_key(wiphy, ndev, key_index, pairwise, mac_addr, cookie,
++	return mtk_p2p_cfg80211_get_key(wiphy, wdev->netdev, key_index, pairwise, mac_addr, cookie,
+ 					callback);
+ }
+ 
+-int wcn_p2p_cfg80211_del_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
++int wcn_p2p_cfg80211_del_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
+ 			     u8 key_index, bool pairwise, const u8 *mac_addr)
+ {
+-	return mtk_p2p_cfg80211_del_key(wiphy, ndev, key_index, pairwise, mac_addr);
++	return mtk_p2p_cfg80211_del_key(wiphy, wdev->netdev, key_index, pairwise, mac_addr);
+ }
+ 
+ int wcn_p2p_cfg80211_set_default_key(struct wiphy *wiphy, struct net_device *ndev,
+@@ -144,6 +144,59 @@
+ 	return mtk_p2p_cfg80211_get_txpower(wiphy, wdev, dbm);
+ }
+ 
++/* ---- station calls take the wireless device, remain-on-channel an address filter (7.x) ---- */
++
++int wcn_cfg80211_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++	const u8 *mac, struct station_info *arg)
++{
++	return mtk_cfg80211_get_station(wiphy, wdev->netdev, mac, arg);
++}
++
++#if CFG_SUPPORT_TDLS
++int wcn_cfg80211_change_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++	const u8 *mac, struct station_parameters *arg)
++{
++	return mtk_cfg80211_change_station(wiphy, wdev->netdev, mac, arg);
++}
++
++int wcn_cfg80211_add_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++	const u8 *mac, struct station_parameters *arg)
++{
++	return mtk_cfg80211_add_station(wiphy, wdev->netdev, mac, arg);
++}
++
++int wcn_cfg80211_del_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++	struct station_del_parameters *arg)
++{
++	return mtk_cfg80211_del_station(wiphy, wdev->netdev, arg);
++}
++
++#endif
++
++int wcn_p2p_cfg80211_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++	const u8 *mac, struct station_info *arg)
++{
++	return mtk_p2p_cfg80211_get_station(wiphy, wdev->netdev, mac, arg);
++}
++
++int wcn_p2p_cfg80211_del_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++	struct station_del_parameters *arg)
++{
++	return mtk_p2p_cfg80211_del_station(wiphy, wdev->netdev, arg);
++}
++
++int wcn_cfg80211_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
++	struct ieee80211_channel *chan, unsigned int duration, u64 cookie, const u8 *rx_addr)
++{
++	return mtk_cfg80211_remain_on_channel(wiphy, wdev, chan, duration, cookie);
++}
++
++int wcn_p2p_cfg80211_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
++	struct ieee80211_channel *chan, unsigned int duration, u64 cookie, const u8 *rx_addr)
++{
++	return mtk_p2p_cfg80211_remain_on_channel(wiphy, wdev, chan, duration, cookie);
++}
++
+ /* ---- netdev ---- */
+ 
+ u16 wcn_select_queue(struct net_device *dev, struct sk_buff *skb,
+diff -ruN a/wlan/gen3/os/linux/gl_init.c b/wlan/gen3/os/linux/gl_init.c
+--- a/wlan/gen3/os/linux/gl_init.c
++++ b/wlan/gen3/os/linux/gl_init.c
+@@ -267,11 +267,11 @@
+ 	.get_key = wcn_cfg80211_get_key,
+ 	.del_key = wcn_cfg80211_del_key,
+ 	.set_default_key = wcn_cfg80211_set_default_key,
+-	.get_station = mtk_cfg80211_get_station,
++	.get_station = wcn_cfg80211_get_station,
+ #if CFG_SUPPORT_TDLS
+-	.change_station = mtk_cfg80211_change_station,
+-	.add_station = mtk_cfg80211_add_station,
+-	.del_station = mtk_cfg80211_del_station,
++	.change_station = wcn_cfg80211_change_station,
++	.add_station = wcn_cfg80211_add_station,
++	.del_station = wcn_cfg80211_del_station,
+ #endif
+ 	.scan = mtk_cfg80211_scan,
+ #if CFG_SUPPORT_ABORT_SCAN
+@@ -290,7 +290,7 @@
+ #endif
+ 	.assoc = mtk_cfg80211_assoc,
+ 	/* Action Frame TX/RX */
+-	.remain_on_channel = mtk_cfg80211_remain_on_channel,
++	.remain_on_channel = wcn_cfg80211_remain_on_channel,
+ 	.cancel_remain_on_channel = mtk_cfg80211_cancel_remain_on_channel,
+ 	.mgmt_tx = mtk_cfg80211_mgmt_tx,
+ 	/* .mgmt_tx_cancel_wait        = mtk_cfg80211_mgmt_tx_cancel_wait, */
+diff -ruN a/wlan/gen3/os/linux/gl_kal.c b/wlan/gen3/os/linux/gl_kal.c
+--- a/wlan/gen3/os/linux/gl_kal.c
++++ b/wlan/gen3/os/linux/gl_kal.c
+@@ -234,7 +234,7 @@
+ 				    "%x", u2ChipID);
+ #endif
+ 
+-			filp = filp_open(aucFwName, O_RDONLY, 0);
++			filp = wcn_filp_open(aucFwName, O_RDONLY, 0);
+ 			if (IS_ERR(filp)) {
+ 				DBGLOG(INIT, TRACE, "Open FW image %s failed, filp[%p]\n",
+ 				       aucFwName, filp);
+@@ -4028,7 +4028,7 @@
+ 	struct file *filp = NULL;
+ 	int err = 0;
+ 
+-	filp = filp_open(path, flags, rights);	/* [port 6.18] no set_fs() */
++	filp = wcn_filp_open(path, flags, rights);	/* [port 6.18] no set_fs() */
+ 	if (IS_ERR(filp)) {
+ 		err = PTR_ERR(filp);
+ 		return NULL;
+diff -ruN a/wlan/gen3/os/linux/gl_p2p.c b/wlan/gen3/os/linux/gl_p2p.c
+--- a/wlan/gen3/os/linux/gl_p2p.c
++++ b/wlan/gen3/os/linux/gl_p2p.c
+@@ -81,7 +81,7 @@
+ 	.del_virtual_intf = mtk_p2p_cfg80211_del_iface,
+ 	.change_bss = mtk_p2p_cfg80211_change_bss,
+ 	.scan = mtk_p2p_cfg80211_scan,
+-	.remain_on_channel = mtk_p2p_cfg80211_remain_on_channel,
++	.remain_on_channel = wcn_p2p_cfg80211_remain_on_channel,
+ 	.cancel_remain_on_channel = mtk_p2p_cfg80211_cancel_remain_on_channel,
+ 	.mgmt_tx = mtk_p2p_cfg80211_mgmt_tx,
+ 	.mgmt_tx_cancel_wait = mtk_p2p_cfg80211_mgmt_tx_cancel_wait,
+@@ -93,10 +93,10 @@
+ 	.change_beacon = wcn_p2p_cfg80211_change_beacon,
+ 	.stop_ap = wcn_p2p_cfg80211_stop_ap,
+ 	.set_wiphy_params = wcn_p2p_cfg80211_set_wiphy_params,
+-	.del_station = mtk_p2p_cfg80211_del_station,
++	.del_station = wcn_p2p_cfg80211_del_station,
+ 	.set_bitrate_mask = wcn_p2p_cfg80211_set_bitrate_mask,
+ 	.update_mgmt_frame_registrations = wcn_p2p_cfg80211_update_mgmt_frame_registrations,
+-	.get_station = mtk_p2p_cfg80211_get_station,
++	.get_station = wcn_p2p_cfg80211_get_station,
+ 	.add_key = wcn_p2p_cfg80211_add_key,
+ 	.get_key = wcn_p2p_cfg80211_get_key,
+ 	.del_key = wcn_p2p_cfg80211_del_key,
+diff -ruN a/wlan/gen3/os/linux/gl_p2p_cfg80211.c b/wlan/gen3/os/linux/gl_p2p_cfg80211.c
+--- a/wlan/gen3/os/linux/gl_p2p_cfg80211.c
++++ b/wlan/gen3/os/linux/gl_p2p_cfg80211.c
+@@ -1015,7 +1015,7 @@
+ int mtk_p2p_cfg80211_remain_on_channel(struct wiphy *wiphy,
+ 				       struct wireless_dev *wdev,
+ 				       struct ieee80211_channel *chan,
+-				       unsigned int duration, u64 *cookie)
++				       unsigned int duration, u64 cookie)
+ {
+ 	INT_32 i4Rslt = -EINVAL;
+ 	P_GLUE_INFO_T prGlueInfo = (P_GLUE_INFO_T) NULL;
+@@ -1027,14 +1027,13 @@
+ 	do {
+ 		if ((wiphy == NULL) ||
+ 		    /* (dev == NULL) || */
+-		    (chan == NULL) || (cookie == NULL)) {
++		    (chan == NULL)) {
+ 			break;
+ 		}
+ 
+ 		prGlueInfo = *((P_GLUE_INFO_T *) wiphy_priv(wiphy));
+ 		prGlueP2pInfo = prGlueInfo->prP2PInfo;
+ 
+-		*cookie = prGlueP2pInfo->u8Cookie++;
+ 
+ 		prChnlReqMsg = cnmMemAlloc(prGlueInfo->prAdapter, RAM_TYPE_MSG, sizeof(MSG_P2P_CHNL_REQUEST_T));
+ 
+@@ -1044,10 +1043,10 @@
+ 			break;
+ 		}
+ 
+-		DBGLOG(P2P, INFO, "Cookie: 0x%llx, duration: %d\n", *cookie, duration);
++		DBGLOG(P2P, INFO, "Cookie: 0x%llx, duration: %d\n", cookie, duration);
+ 
+ 		prChnlReqMsg->rMsgHdr.eMsgId = MID_MNY_P2P_CHNL_REQ;
+-		prChnlReqMsg->u8Cookie = *cookie;
++		prChnlReqMsg->u8Cookie = cookie;
+ 		prChnlReqMsg->u4Duration = duration;
+ 		prChnlReqMsg->eChnlReqType = CH_REQ_TYPE_P2P_LISTEN;
+ 
+@@ -1105,7 +1104,7 @@
+ int mtk_p2p_cfg80211_mgmt_tx(struct wiphy *wiphy,
+ 				struct wireless_dev *wdev,
+ 				struct cfg80211_mgmt_tx_params *params,
+-				u64 *cookie)
++				u64 cookie)
+ {
+ 	P_GLUE_INFO_T prGlueInfo = (P_GLUE_INFO_T) NULL;
+ 	P_GL_P2P_INFO_T prGlueP2pInfo = (P_GL_P2P_INFO_T) NULL;
+@@ -1118,7 +1117,7 @@
+ 	struct net_device *dev = NULL;
+ 
+ 	do {
+-		if ((wiphy == NULL) || (wdev == NULL) || (params == 0) || (cookie == NULL))
++		if ((wiphy == NULL) || (wdev == NULL) || (params == 0))
+ 			break;
+ 
+ 		prGlueInfo = *((P_GLUE_INFO_T *) wiphy_priv(wiphy));
+@@ -1137,8 +1136,7 @@
+ 			}
+ 		}
+ 
+-		*cookie = prGlueP2pInfo->u8Cookie++;
+-		DBGLOG(P2P, INFO, "mtk_p2p_cfg80211_mgmt_tx, cookie: 0x%llx\n", *cookie);
++		DBGLOG(P2P, INFO, "mtk_p2p_cfg80211_mgmt_tx, cookie: 0x%llx\n", cookie);
+ 
+ 		/* Channel & Channel Type & Wait time are ignored. */
+ 		prMsgTxReq = cnmMemAlloc(prGlueInfo->prAdapter, RAM_TYPE_MSG, sizeof(MSG_P2P_MGMT_TX_REQUEST_T));
+@@ -1179,7 +1177,7 @@
+ 			break;
+ 		}
+ 
+-		prMsgTxReq->u8Cookie = *cookie;
++		prMsgTxReq->u8Cookie = cookie;
+ 		prMsgTxReq->rMsgHdr.eMsgId = MID_MNY_P2P_MGMT_TX;
+ 		prMsgTxReq->ucBssIdx = ucBssIdx;
+ 
+@@ -1189,7 +1187,7 @@
+ 
+ 		kalMemCopy(pucFrameBuf, params->buf, params->len);
+ 
+-		*pu8GlCookie = *cookie;
++		*pu8GlCookie = cookie;
+ 
+ 		prMgmtFrame->u2FrameLength = params->len;
+ 
+diff -ruN a/wlan/gen3/os/linux/gl_p2p_kal.c b/wlan/gen3/os/linux/gl_p2p_kal.c
+--- a/wlan/gen3/os/linux/gl_p2p_kal.c
++++ b/wlan/gen3/os/linux/gl_p2p_kal.c
+@@ -1184,13 +1184,13 @@
+ 			rStationInfo.assoc_req_ies = prCliStaRec->pucAssocReqIe;
+ 			rStationInfo.assoc_req_ies_len = prCliStaRec->u2AssocReqIeLen;
+ 
+-			cfg80211_new_sta(prGlueInfo->prP2PInfo->aprRoleHandler[ucRoleIndex],
++			cfg80211_new_sta(prGlueInfo->prP2PInfo->aprRoleHandler[ucRoleIndex]->ieee80211_ptr,
+ 					/* struct net_device * dev, */
+ 					 prCliStaRec->aucMacAddr, &rStationInfo, GFP_KERNEL);
+ 		} else {
+ 			++prP2pGlueInfo->i4Generation;
+ 
+-			cfg80211_del_sta(prGlueInfo->prP2PInfo->aprRoleHandler[ucRoleIndex],
++			cfg80211_del_sta(prGlueInfo->prP2PInfo->aprRoleHandler[ucRoleIndex]->ieee80211_ptr,
+ 					/* struct net_device * dev, */
+ 					 prCliStaRec->aucMacAddr, GFP_KERNEL);
+ 		}
+diff -ruN a/wlan/gen3/os/linux/include/gl_cfg80211_compat.h b/wlan/gen3/os/linux/include/gl_cfg80211_compat.h
+--- a/wlan/gen3/os/linux/include/gl_cfg80211_compat.h
++++ b/wlan/gen3/os/linux/include/gl_cfg80211_compat.h
+@@ -6,13 +6,13 @@
+ #include <net/cfg80211.h>
+ #include <linux/netdevice.h>
+ 
+-int wcn_cfg80211_add_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
++int wcn_cfg80211_add_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
+ 			 u8 key_index, bool pairwise, const u8 *mac_addr,
+ 			 struct key_params *params);
+-int wcn_cfg80211_get_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
++int wcn_cfg80211_get_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
+ 			 u8 key_index, bool pairwise, const u8 *mac_addr, void *cookie,
+ 			 void (*callback)(void *cookie, struct key_params *));
+-int wcn_cfg80211_del_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
++int wcn_cfg80211_del_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
+ 			 u8 key_index, bool pairwise, const u8 *mac_addr);
+ int wcn_cfg80211_set_default_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
+ 				 u8 key_index, bool unicast, bool multicast);
+@@ -23,13 +23,13 @@
+ 			   int link_id, u8 action_code, u8 dialog_token, u16 status_code,
+ 			   u32 peer_capability, bool initiator, const u8 *buf, size_t len);
+ 
+-int wcn_p2p_cfg80211_add_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
++int wcn_p2p_cfg80211_add_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
+ 			     u8 key_index, bool pairwise, const u8 *mac_addr,
+ 			     struct key_params *params);
+-int wcn_p2p_cfg80211_get_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
++int wcn_p2p_cfg80211_get_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
+ 			     u8 key_index, bool pairwise, const u8 *mac_addr, void *cookie,
+ 			     void (*callback)(void *cookie, struct key_params *));
+-int wcn_p2p_cfg80211_del_key(struct wiphy *wiphy, struct net_device *ndev, int link_id,
++int wcn_p2p_cfg80211_del_key(struct wiphy *wiphy, struct wireless_dev *wdev, int link_id,
+ 			     u8 key_index, bool pairwise, const u8 *mac_addr);
+ int wcn_p2p_cfg80211_set_default_key(struct wiphy *wiphy, struct net_device *ndev,
+ 				     int link_id, u8 key_index, bool unicast, bool multicast);
+@@ -49,6 +49,23 @@
+ int wcn_p2p_cfg80211_get_txpower(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 				 int radio_idx, unsigned int link_id, int *dbm);
+ 
++int wcn_cfg80211_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++	const u8 *mac, struct station_info *arg);
++int wcn_cfg80211_change_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++	const u8 *mac, struct station_parameters *arg);
++int wcn_cfg80211_add_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++	const u8 *mac, struct station_parameters *arg);
++int wcn_cfg80211_del_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++	struct station_del_parameters *arg);
++int wcn_p2p_cfg80211_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++	const u8 *mac, struct station_info *arg);
++int wcn_p2p_cfg80211_del_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++	struct station_del_parameters *arg);
++int wcn_cfg80211_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
++	struct ieee80211_channel *chan, unsigned int duration, u64 cookie, const u8 *rx_addr);
++int wcn_p2p_cfg80211_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
++	struct ieee80211_channel *chan, unsigned int duration, u64 cookie, const u8 *rx_addr);
++
+ u16 wcn_select_queue(struct net_device *dev, struct sk_buff *skb,
+ 		     struct net_device *sb_dev);
+ 
+diff -ruN a/wlan/gen3/os/linux/include/gl_cfg80211.h b/wlan/gen3/os/linux/include/gl_cfg80211.h
+--- a/wlan/gen3/os/linux/include/gl_cfg80211.h
++++ b/wlan/gen3/os/linux/include/gl_cfg80211.h
+@@ -241,7 +241,7 @@
+ int mtk_cfg80211_remain_on_channel(struct wiphy *wiphy,
+ 				   struct wireless_dev *wdev,
+ 				   struct ieee80211_channel *chan,
+-				   unsigned int duration, u64 *cookie);
++				   unsigned int duration, u64 cookie);
+ 
+ int mtk_cfg80211_cancel_remain_on_channel(struct wiphy *wiphy,
+ 					  struct wireless_dev *wdev,
+@@ -250,7 +250,7 @@
+ int mtk_cfg80211_mgmt_tx(struct wiphy *wiphy,
+ 			struct wireless_dev *wdev,
+ 			struct cfg80211_mgmt_tx_params *params,
+-			u64 *cookie);
++			u64 cookie);
+ 
+ void mtk_cfg80211_mgmt_frame_register(IN struct wiphy *wiphy,
+ 				      IN struct wireless_dev *wdev,
+diff -ruN a/wlan/gen3/os/linux/include/gl_p2p_ioctl.h b/wlan/gen3/os/linux/include/gl_p2p_ioctl.h
+--- a/wlan/gen3/os/linux/include/gl_p2p_ioctl.h
++++ b/wlan/gen3/os/linux/include/gl_p2p_ioctl.h
+@@ -372,7 +372,7 @@
+ int mtk_p2p_cfg80211_remain_on_channel(struct wiphy *wiphy,
+ 				       struct wireless_dev *wdev,
+ 				       struct ieee80211_channel *chan,
+-				       unsigned int duration, u64 *cookie);
++				       unsigned int duration, u64 cookie);
+ 
+ int mtk_p2p_cfg80211_cancel_remain_on_channel(struct wiphy *wiphy,
+ 					      struct wireless_dev *wdev,
+@@ -393,7 +393,7 @@
+ int mtk_p2p_cfg80211_mgmt_tx(struct wiphy *wiphy,
+ 			     struct wireless_dev *wdev,
+ 			     struct cfg80211_mgmt_tx_params *params,
+-			     u64 *cookie);
++			     u64 cookie);
+ 
+ int mtk_p2p_cfg80211_mgmt_tx_cancel_wait(struct wiphy *wiphy,
+ 					 struct wireless_dev *wdev,
+diff -ruN a/wlan/gen3/os/linux/platform.c b/wlan/gen3/os/linux/platform.c
+--- a/wlan/gen3/os/linux/platform.c
++++ b/wlan/gen3/os/linux/platform.c
+@@ -272,7 +272,7 @@
+ 
+ 	set_fs(KERNEL_DS);
+ 
+-	fd = filp_open(filename, O_RDONLY, 0644);
++	fd = wcn_filp_open(filename, O_RDONLY, 0644);
+ 
+ 	if (IS_ERR(fd)) {
+ 		DBGLOG(INIT, INFO, "[nvram_read] : failed to open!!\n");
+@@ -352,7 +352,7 @@
+ 
+ 	set_fs(KERNEL_DS);
+ 
+-	fd = filp_open(filename, O_WRONLY | O_CREAT, 0644);
++	fd = wcn_filp_open(filename, O_WRONLY | O_CREAT, 0644);
+ 
+ 	if (IS_ERR(fd)) {
+ 		DBGLOG(INIT, INFO, "[nvram_write] : failed to open!!\n");

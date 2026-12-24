@@ -1,0 +1,1662 @@
+diff --git a/arch/arm64/boot/dts/mediatek/Makefile b/arch/arm64/boot/dts/mediatek/Makefile
+index afdafb891..894b38772 100644
+--- a/arch/arm64/boot/dts/mediatek/Makefile
++++ b/arch/arm64/boot/dts/mediatek/Makefile
+@@ -2,6 +2,8 @@
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt2712-evb.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6755-evb.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6779-evb.dtb
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt6771-umidigi-a9-pro.dtb
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt6771-umidigi-a9-pro-usb.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-evb.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6797-evb.dtb
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771-umidigi-a9-pro.dts b/arch/arm64/boot/dts/mediatek/mt6771-umidigi-a9-pro.dts
+new file mode 100644
+index 000000000..e8ae5f4ad
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6771-umidigi-a9-pro.dts
+@@ -0,0 +1,878 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/dts-v1/;
++
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/iio/adc/mediatek,mt6370_adc.h>
++#include <dt-bindings/leds/common.h>
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/interrupt-controller/irq.h>
++#include "mt6771.dtsi"
++#include "mt6358.dtsi"
++
++/ {
++	model = "UMIDIGI A9 Pro";
++	compatible = "umidigi,a9-pro", "mediatek,mt6771";
++	chassis-type = "handset";
++
++	aliases {
++		serial0 = &uart0;
++		mmc1 = &mmc1;
++	};
++
++	chosen {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++		bootargs = "console=tty0 clk_ignore_unused pd_ignore_unused regulator_ignore_unused fbcon=font:TER16x32 panic=15";
++
++		/* The picture the bootloader leaves on the screen */
++		framebuffer@7d8b0000 {
++			compatible = "simple-framebuffer";
++			reg = <0 0x7d8b0000 0 0x2250000>, <0 0x14008000 0 0x1000>, <0 0x1100e000 0 0x1000>;
++			reg-names = "picture", "ovl", "light";
++			interrupts-extended = <&sysirq GIC_SPI 225 IRQ_TYPE_LEVEL_LOW>;
++			format = "a8r8g8b8";
++			width = <1080>;
++			height = <2340>;
++			stride = <4352>;
++			refresh-millihertz = <55552>;
++		};
++	};
++
++	memory@40000000 {
++		device_type = "memory";
++		reg = <0x00 0x40000000 0x01 0x00>;
++	};
++
++	/* The bootloader adds the firmware's own regions */
++	reserved-memory {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		scp_mem_reserved: scp@50000000 {
++			compatible = "shared-dma-pool";
++			reg = <0 0x50000000 0 0x1400000>;
++			no-map;
++		};
++
++		/* Shared with the Wi-Fi and Bluetooth processor; same entry as Android's */
++		consys_mem: consys-reserve-memory {
++			compatible = "mediatek,consys-reserve-memory";
++			no-map;
++			size = <0 0x200000>;
++			alignment = <0 0x200000>;
++			alloc-ranges = <0 0x40000000 0 0x80000000>;
++		};
++	};
++
++	/* Wi-Fi and Bluetooth: power, message channel and data path, as in Android's hardware description */
++	consys: consys@18070000 {
++		compatible = "mediatek,mt6771-consys";
++		reg = <0 0x18070000 0 0x1000>,	/* CONN_MCU_CONFIG */
++		      <0 0x10007000 0 0x0100>,	/* TOP_RGU */
++		      <0 0x10001000 0 0x1000>,	/* INFRACFG_AO */
++		      <0 0x10006000 0 0x1000>;	/* SPM */
++		interrupts = <GIC_SPI 289 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_SPI 291 IRQ_TYPE_LEVEL_LOW>;
++		memory-region = <&consys_mem>;
++		resets = <&watchdog MT8183_TOPRGU_CONN_MCU_SW_RST>;
++		reset-names = "mcu";
++		vcn18-supply = <&mt6358_vcn18_reg>;
++		vcn28-supply = <&mt6358_vcn28_reg>;
++		vcn33-supply = <&mt6358_vcn33_reg>;
++		pinctrl-names = "on", "off";
++		pinctrl-0 = <&consys_pins_on>;
++		pinctrl-1 = <&consys_pins_off>;
++	};
++
++	/* AP <-> CONSYS MCU transport, vendor mt6771.dts btif@1100c000 */
++	btif@1100c000 {
++		compatible = "mediatek,btif";
++		reg = <0 0x1100c000 0 0x1000>,	/* BTIF */
++		      <0 0x11000a80 0 0x80>,	/* TX DMA */
++		      <0 0x11000b00 0 0x80>;	/* RX DMA */
++		interrupts = <GIC_SPI 114 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_SPI 139 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_SPI 140 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&infracfg CLK_INFRA_BTIF>,
++			 <&infracfg CLK_INFRA_AP_DMA>;
++		clock-names = "btifc", "apdmac";
++	};
++
++	/* CONSYS Wi-Fi data path, vendor mt6771.dts wifi@180f0000 */
++	wifi@180f0000 {
++		compatible = "mediatek,wifi";
++		reg = <0 0x180f0000 0 0x1100>,	/* WIFI-HIF */
++		      <0 0x10212180 0 0x006c>,	/* CQDMA */
++		      <0 0x10001000 0 0x1000>,	/* INFRACFG_AO */
++		      <0 0x180e0000 0 0x0070>;	/* CONN remap config */
++		interrupts = <GIC_SPI 290 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_SPI 118 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&infracfg CLK_INFRA_CQ_DMA>;
++		clock-names = "wifi-dma";
++		hardware-values = <0x00000788>,	/* HW code */
++				  <0x000a5800>,	/* FW load addr */
++				  <0x000a5800>;	/* FW start addr */
++	};
++
++	sound {
++		compatible = "umidigi,a9-pro-sound";
++		mediatek,platform = <&afe>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&sound_pins>;
++		headphone-detect-gpios = <&pio 7 GPIO_ACTIVE_LOW>;
++	};
++
++	/* The strength follows the voltage; 2.8 V is what the bootloader leaves set */
++	vibrator {
++		compatible = "regulator-haptic";
++		haptic-supply = <&mt6358_vibr_reg>;
++		min-microvolt = <1200000>;
++		max-microvolt = <2800000>;
++	};
++
++	/* Read by the a9-unused-power add-on, which switches these off */
++	unused-power {
++		power-domains = <&spm MT8183_POWER_DOMAIN_VPU_CORE1>,
++				<&spm MT8183_POWER_DOMAIN_VPU_CORE0>,
++				<&spm MT8183_POWER_DOMAIN_VPU_TOP>,
++				<&spm MT8183_POWER_DOMAIN_VENC>,
++				<&spm MT8183_POWER_DOMAIN_VDEC>,
++				<&spm MT8183_POWER_DOMAIN_CAM>,
++				<&spm MT8183_POWER_DOMAIN_ISP>;
++		power-domain-names = "vpu_core1", "vpu_core0", "vpu_top", "venc", "vdec", "cam", "isp";
++	};
++
++	/*
++	 * Same place and sizes as Android's, which can read the log after a restart.
++	 * The bootloader reserves this memory itself and halts if reserved-memory lists it too.
++	 */
++	ramoops@54410000 {
++		compatible = "ramoops";
++		reg = <0 0x54410000 0 0xe0000>;
++		console-size = <0x40000>;
++		pmsg-size = <0x10000>;
++		record-size = <0x10000>;
++	};
++};
++
++&cpu0 {
++	proc-supply = <&mt6358_vproc12_reg>;
++	sram-supply = <&mt6358_vsram_proc12_reg>;
++};
++
++&cpu1 {
++	proc-supply = <&mt6358_vproc12_reg>;
++	sram-supply = <&mt6358_vsram_proc12_reg>;
++};
++
++&cpu2 {
++	proc-supply = <&mt6358_vproc12_reg>;
++	sram-supply = <&mt6358_vsram_proc12_reg>;
++};
++
++&cpu3 {
++	proc-supply = <&mt6358_vproc12_reg>;
++	sram-supply = <&mt6358_vsram_proc12_reg>;
++};
++
++&cpu4 {
++	proc-supply = <&mt6358_vproc11_reg>;
++	sram-supply = <&mt6358_vsram_proc11_reg>;
++};
++
++&cpu5 {
++	proc-supply = <&mt6358_vproc11_reg>;
++	sram-supply = <&mt6358_vsram_proc11_reg>;
++};
++
++&cpu6 {
++	proc-supply = <&mt6358_vproc11_reg>;
++	sram-supply = <&mt6358_vsram_proc11_reg>;
++};
++
++&cpu7 {
++	proc-supply = <&mt6358_vproc11_reg>;
++	sram-supply = <&mt6358_vsram_proc11_reg>;
++};
++
++&cci {
++	proc-supply = <&mt6358_vproc12_reg>;
++};
++
++&gpu {
++	mali-supply = <&mt6358_vgpu_reg>;
++	sram-supply = <&mt6358_vsram_gpu_reg>;
++};
++
++&i2c0 {
++	clock-frequency = <400000>;
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c0_pins>;
++	status = "okay";
++
++	/* Touch and panel are one chip and share a reset line (GPIO 2). It is not listed, as a reset would blank the bootloader's picture */
++	touchscreen@38 {
++		compatible = "focaltech,ft8719";
++		reg = <0x38>;
++		interrupts-extended = <&pio 1 IRQ_TYPE_EDGE_FALLING>;
++		vcc-supply = <&mt6358_vldo28_reg>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&touch_pins>;
++		touchscreen-size-x = <1080>;
++		touchscreen-size-y = <2340>;
++		status = "okay";
++	};
++};
++
++/* Sensors. Several makes were fitted, so each chip is added while running, once it has been identified */
++&i2c1 {
++	clock-frequency = <400000>;
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c1_pins>;
++	status = "okay";
++};
++
++/* Speaker amplifier */
++&i2c3 {
++	clock-frequency = <400000>;
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c3_pins>;
++	status = "okay";
++
++	amplifier@58 {
++		compatible = "awinic,aw87339";
++		reg = <0x58>;
++		reset-gpios = <&pio 153 GPIO_ACTIVE_LOW>;
++	};
++};
++
++/* Flashlight, battery charger, and their measurements */
++&i2c5 {
++	clock-frequency = <400000>;
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c5_pins>;
++	status = "okay";
++
++	pmic@34 {
++		compatible = "mediatek,mt6370";
++		reg = <0x34>;
++		interrupts-extended = <&pio 10 IRQ_TYPE_LEVEL_LOW>;
++		interrupt-controller;
++		#interrupt-cells = <1>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&mt6370_pins>;
++
++		mt6370_adc: adc {
++			compatible = "mediatek,mt6370-adc";
++			#io-channel-cells = <1>;
++		};
++
++		charger {
++			compatible = "mediatek,mt6370-charger";
++			interrupts = <68>, <48>, <6>;
++			interrupt-names = "uvp_d_evt", "attach_i", "mivr";
++			io-channels = <&mt6370_adc MT6370_CHAN_IBUS>;
++
++			usb-otg-vbus-regulator {
++				regulator-name = "mt6370-usb-otg-vbus";
++				regulator-min-microvolt = <4350000>;
++				regulator-max-microvolt = <5800000>;
++				regulator-min-microamp = <500000>;
++				regulator-max-microamp = <3000000>;
++			};
++		};
++
++		flashlight {
++			compatible = "mediatek,mt6370-flashlight";
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			/* Half of the 390 mA per channel that Android allows */
++			led@0 {
++				reg = <0>;
++				led-sources = <0>;
++				function = LED_FUNCTION_FLASH;
++				color = <LED_COLOR_ID_WHITE>;
++				function-enumerator = <1>;
++				led-max-microamp = <200000>;
++				flash-max-microamp = <500000>;
++				flash-max-timeout-us = <1248000>;
++			};
++
++			led@1 {
++				reg = <1>;
++				led-sources = <1>;
++				function = LED_FUNCTION_FLASH;
++				color = <LED_COLOR_ID_WHITE>;
++				function-enumerator = <2>;
++				led-max-microamp = <200000>;
++				flash-max-microamp = <500000>;
++				flash-max-timeout-us = <1248000>;
++			};
++		};
++	};
++};
++
++&mfg_async {
++	domain-supply = <&mt6358_vsram_gpu_reg>;
++};
++
++&mfg {
++	domain-supply = <&mt6358_vgpu_reg>;
++};
++
++&mmc1 {
++	pinctrl-names = "default", "state_uhs";
++	pinctrl-0 = <&mmc1_pins>;
++	pinctrl-1 = <&mmc1_pins>;
++	bus-width = <4>;
++	max-frequency = <50000000>;
++	cap-sd-highspeed;
++	cd-gpios = <&pio 3 GPIO_ACTIVE_HIGH>;
++	no-mmc;
++	no-sdio;
++	vmmc-supply = <&mt6358_vmch_reg>;
++	vqmmc-supply = <&mt6358_vmc_reg>;
++	status = "okay";
++};
++
++/* Volume down and the shortcut button; volume up is on the PMIC's "home" input */
++&keyboard {
++	pinctrl-names = "default";
++	pinctrl-0 = <&key_pins>;
++	keypad,num-rows = <1>;
++	keypad,num-columns = <2>;
++	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEDOWN)
++			MATRIX_KEY(0, 1, KEY_PROG1)>;
++	debounce-delay-ms = <32>;
++	status = "okay";
++};
++
++/* The touch chip needs time to start when this supply was off */
++&mt6358_vldo28_reg {
++	regulator-boot-on;
++	regulator-enable-ramp-delay = <300000>;
++};
++
++&pio {
++	consys_pins_on: consys-on-pins {
++		pins-conn {
++			pinmux = <PINMUX_GPIO113__FUNC_CONN_TOP_CLK>,
++				 <PINMUX_GPIO114__FUNC_CONN_TOP_DATA>,
++				 <PINMUX_GPIO115__FUNC_CONN_BT_CLK>,
++				 <PINMUX_GPIO116__FUNC_CONN_BT_DATA>,
++				 <PINMUX_GPIO117__FUNC_CONN_WF_HB0>,
++				 <PINMUX_GPIO118__FUNC_CONN_WF_HB1>,
++				 <PINMUX_GPIO119__FUNC_CONN_WF_HB2>,
++				 <PINMUX_GPIO120__FUNC_CONN_WB_PTA>,
++				 <PINMUX_GPIO121__FUNC_CONN_HRST_B>;
++		};
++	};
++
++	consys_pins_off: consys-off-pins {
++		pins-conn {
++			pinmux = <PINMUX_GPIO113__FUNC_GPIO113>,
++				 <PINMUX_GPIO114__FUNC_GPIO114>,
++				 <PINMUX_GPIO115__FUNC_GPIO115>,
++				 <PINMUX_GPIO116__FUNC_GPIO116>,
++				 <PINMUX_GPIO117__FUNC_GPIO117>,
++				 <PINMUX_GPIO118__FUNC_GPIO118>,
++				 <PINMUX_GPIO119__FUNC_GPIO119>,
++				 <PINMUX_GPIO120__FUNC_GPIO120>,
++				 <PINMUX_GPIO121__FUNC_GPIO121>;
++		};
++	};
++
++	key_pins: key-pins {
++		pins-columns {
++			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>,
++				 <PINMUX_GPIO94__FUNC_KPCOL1>;
++			bias-pull-up = <MTK_PUPD_SET_R1R0_10>;
++			input-schmitt-enable;
++		};
++
++		pins-row {
++			pinmux = <PINMUX_GPIO92__FUNC_KPROW0>;
++		};
++	};
++
++	i2c0_pins: i2c0-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO82__FUNC_SDA0>,
++				 <PINMUX_GPIO83__FUNC_SCL0>;
++			mediatek,pull-up-adv = <3>;
++		};
++	};
++
++	i2c1_pins: i2c1-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO81__FUNC_SDA1>,
++				 <PINMUX_GPIO84__FUNC_SCL1>;
++			mediatek,pull-up-adv = <3>;
++		};
++	};
++
++	i2c3_pins: i2c3-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO50__FUNC_SCL3>,
++				 <PINMUX_GPIO51__FUNC_SDA3>;
++			mediatek,pull-up-adv = <3>;
++		};
++	};
++
++	sound_pins: sound-pins {
++		pins-link {
++			pinmux = <PINMUX_GPIO136__FUNC_AUD_CLK_MOSI>,
++				 <PINMUX_GPIO137__FUNC_AUD_SYNC_MOSI>,
++				 <PINMUX_GPIO138__FUNC_AUD_DAT_MOSI0>,
++				 <PINMUX_GPIO139__FUNC_AUD_DAT_MOSI1>,
++				 <PINMUX_GPIO140__FUNC_AUD_CLK_MISO>,
++				 <PINMUX_GPIO141__FUNC_AUD_SYNC_MISO>,
++				 <PINMUX_GPIO142__FUNC_AUD_DAT_MISO0>,
++				 <PINMUX_GPIO143__FUNC_AUD_DAT_MISO1>;
++		};
++
++		pins-detect {
++			pinmux = <PINMUX_GPIO7__FUNC_GPIO7>;
++			input-enable;
++			bias-disable;
++		};
++	};
++
++	i2c5_pins: i2c5-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO48__FUNC_SCL5>,
++				 <PINMUX_GPIO49__FUNC_SDA5>;
++			mediatek,pull-up-adv = <3>;
++		};
++	};
++
++	mt6370_pins: mt6370-pins {
++		pins-irq {
++			pinmux = <PINMUX_GPIO10__FUNC_GPIO10>;
++			input-enable;
++			bias-pull-up;
++		};
++	};
++
++	mmc1_pins: mmc1-pins {
++		pins-cmd-dat {
++			pinmux = <PINMUX_GPIO31__FUNC_MSDC1_CMD>,
++				 <PINMUX_GPIO32__FUNC_MSDC1_DAT0>,
++				 <PINMUX_GPIO34__FUNC_MSDC1_DAT1>,
++				 <PINMUX_GPIO33__FUNC_MSDC1_DAT2>,
++				 <PINMUX_GPIO30__FUNC_MSDC1_DAT3>;
++			input-enable;
++			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
++		};
++
++		pins-clk {
++			pinmux = <PINMUX_GPIO29__FUNC_MSDC1_CLK>;
++			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
++		};
++
++		pins-insert {
++			pinmux = <PINMUX_GPIO3__FUNC_GPIO3>;
++			input-enable;
++			bias-pull-up;
++		};
++	};
++
++	touch_pins: touch-pins {
++		pins-irq {
++			pinmux = <PINMUX_GPIO1__FUNC_GPIO1>;
++			input-enable;
++			bias-disable;
++		};
++	};
++};
++
++&pmic {
++	interrupts-extended = <&pio 182 IRQ_TYPE_LEVEL_HIGH>;
++
++	keys {
++		/* Holding power alone forces a restart, also when Linux hangs; time 0 is the shortest step */
++		mediatek,long-press-mode = <1>;
++		power-off-time-sec = <0>;
++
++		home {
++			linux,keycodes = <KEY_VOLUMEUP>;
++		};
++	};
++};
++
++&ssusb {
++	dr_mode = "peripheral";
++	mediatek,u3p-dis-msk = <0x1>;	/* the phone only uses the USB 2 side */
++	mediatek,force-vbus;	/* the cable signal goes to the MT6370, not here */
++	maximum-speed = "high-speed";
++	vusb33-supply = <&mt6358_vusb_reg>;
++	status = "okay";
++};
++
++/* Until the panel has a driver, nothing may touch the display hardware the bootloader set up */
++&{/soc/iommu@10205000} {
++	status = "disabled";
++};
++
++&{/soc/svs@1100bc00} {
++	status = "disabled";
++};
++
++&{/soc/pwm@1100e000} {
++	status = "disabled";
++};
++
++&{/soc/dsi-phy@11e50000} {
++	status = "disabled";
++};
++
++&{/soc/dma-controller0@14001000} {
++	status = "disabled";
++};
++
++&{/soc/mdp3-rsz0@14003000} {
++	status = "disabled";
++};
++
++&{/soc/mdp3-rsz1@14004000} {
++	status = "disabled";
++};
++
++&{/soc/dma-controller@14005000} {
++	status = "disabled";
++};
++
++&{/soc/mdp3-wdma@14006000} {
++	status = "disabled";
++};
++
++&{/soc/ovl@14008000} {
++	status = "disabled";
++};
++
++&{/soc/ovl@14009000} {
++	status = "disabled";
++};
++
++&{/soc/ovl@1400a000} {
++	status = "disabled";
++};
++
++&{/soc/rdma@1400b000} {
++	status = "disabled";
++};
++
++&{/soc/rdma@1400c000} {
++	status = "disabled";
++};
++
++&{/soc/color@1400e000} {
++	status = "disabled";
++};
++
++&{/soc/ccorr@1400f000} {
++	status = "disabled";
++};
++
++&{/soc/aal@14010000} {
++	status = "disabled";
++};
++
++&{/soc/gamma@14011000} {
++	status = "disabled";
++};
++
++&{/soc/dither@14012000} {
++	status = "disabled";
++};
++
++&{/soc/mutex@14016000} {
++	status = "disabled";
++};
++
++&{/soc/larb@14017000} {
++	status = "disabled";
++};
++
++&{/soc/mdp3-ccorr@1401c000} {
++	status = "disabled";
++};
++
++&{/soc/larb@15021000} {
++	status = "disabled";
++};
++
++&{/soc/larb@1502f000} {
++	status = "disabled";
++};
++
++&{/soc/larb@16010000} {
++	status = "disabled";
++};
++
++&{/soc/larb@17010000} {
++	status = "disabled";
++};
++
++&{/soc/vcodec@17020000} {
++	status = "disabled";
++};
++
++&{/soc/larb@1a001000} {
++	status = "disabled";
++};
++
++&{/soc/larb@1a002000} {
++	status = "disabled";
++};
++
++/* 640 MHz is this chip's top speed in Android. Asking for more than 698 MHz makes it fall back to the 26 MHz crystal and stay there */
++&gpu_opp_table {
++	/delete-node/ opp-653000000;
++	/delete-node/ opp-698000000;
++	/delete-node/ opp-743000000;
++	/delete-node/ opp-800000000;
++
++	opp-640000000 {
++		opp-hz = /bits/ 64 <640000000>;
++		opp-microvolt = <725000>;
++	};
++};
++
++/* Speeds as Android uses them on this phone. Android tunes its voltages to the chip while running, so these are 25 mV above what it showed */
++/ {
++	a9_little_opp: opp-table-little {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-793000000 {
++			opp-hz = /bits/ 64 <793000000>;
++			opp-microvolt = <625000>;
++		};
++
++		opp-884000000 {
++			opp-hz = /bits/ 64 <884000000>;
++			opp-microvolt = <662500>;
++		};
++
++		opp-962000000 {
++			opp-hz = /bits/ 64 <962000000>;
++			opp-microvolt = <693750>;
++		};
++
++		opp-1027000000 {
++			opp-hz = /bits/ 64 <1027000000>;
++			opp-microvolt = <725000>;
++		};
++
++		opp-1118000000 {
++			opp-hz = /bits/ 64 <1118000000>;
++			opp-microvolt = <762500>;
++		};
++
++		opp-1209000000 {
++			opp-hz = /bits/ 64 <1209000000>;
++			opp-microvolt = <781250>;
++		};
++
++		opp-1287000000 {
++			opp-hz = /bits/ 64 <1287000000>;
++			opp-microvolt = <806250>;
++		};
++
++		opp-1365000000 {
++			opp-hz = /bits/ 64 <1365000000>;
++			opp-microvolt = <825000>;
++		};
++
++		opp-1430000000 {
++			opp-hz = /bits/ 64 <1430000000>;
++			opp-microvolt = <843750>;
++		};
++
++		opp-1456000000 {
++			opp-hz = /bits/ 64 <1456000000>;
++			opp-microvolt = <850000>;
++		};
++
++		opp-1495000000 {
++			opp-hz = /bits/ 64 <1495000000>;
++			opp-microvolt = <862500>;
++		};
++
++		opp-1547000000 {
++			opp-hz = /bits/ 64 <1547000000>;
++			opp-microvolt = <875000>;
++		};
++
++		opp-1612000000 {
++			opp-hz = /bits/ 64 <1612000000>;
++			opp-microvolt = <900000>;
++		};
++
++		opp-1664000000 {
++			opp-hz = /bits/ 64 <1664000000>;
++			opp-microvolt = <906250>;
++		};
++
++		opp-1729000000 {
++			opp-hz = /bits/ 64 <1729000000>;
++			opp-microvolt = <925000>;
++		};
++
++		opp-1807000000 {
++			opp-hz = /bits/ 64 <1807000000>;
++			opp-microvolt = <943750>;
++		};
++	};
++
++	a9_big_opp: opp-table-big {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-793000000 {
++			opp-hz = /bits/ 64 <793000000>;
++			opp-microvolt = <737500>;
++		};
++
++		opp-871000000 {
++			opp-hz = /bits/ 64 <871000000>;
++			opp-microvolt = <762500>;
++		};
++
++		opp-962000000 {
++			opp-hz = /bits/ 64 <962000000>;
++			opp-microvolt = <787500>;
++		};
++
++		opp-1040000000 {
++			opp-hz = /bits/ 64 <1040000000>;
++			opp-microvolt = <812500>;
++		};
++
++		opp-1144000000 {
++			opp-hz = /bits/ 64 <1144000000>;
++			opp-microvolt = <843750>;
++		};
++
++		opp-1222000000 {
++			opp-hz = /bits/ 64 <1222000000>;
++			opp-microvolt = <868750>;
++		};
++
++		opp-1300000000 {
++			opp-hz = /bits/ 64 <1300000000>;
++			opp-microvolt = <887500>;
++		};
++
++		opp-1378000000 {
++			opp-hz = /bits/ 64 <1378000000>;
++			opp-microvolt = <918750>;
++		};
++
++		opp-1430000000 {
++			opp-hz = /bits/ 64 <1430000000>;
++			opp-microvolt = <931250>;
++		};
++
++		opp-1456000000 {
++			opp-hz = /bits/ 64 <1456000000>;
++			opp-microvolt = <943750>;
++		};
++
++		opp-1495000000 {
++			opp-hz = /bits/ 64 <1495000000>;
++			opp-microvolt = <956250>;
++		};
++
++		opp-1547000000 {
++			opp-hz = /bits/ 64 <1547000000>;
++			opp-microvolt = <968750>;
++		};
++
++		opp-1612000000 {
++			opp-hz = /bits/ 64 <1612000000>;
++			opp-microvolt = <993750>;
++		};
++
++		opp-1664000000 {
++			opp-hz = /bits/ 64 <1664000000>;
++			opp-microvolt = <1006250>;
++		};
++
++		opp-1729000000 {
++			opp-hz = /bits/ 64 <1729000000>;
++			opp-microvolt = <1025000>;
++		};
++
++		opp-1807000000 {
++			opp-hz = /bits/ 64 <1807000000>;
++			opp-microvolt = <1050000>;
++		};
++	};
++};
++
++&cpu0 {
++	operating-points-v2 = <&a9_little_opp>;
++};
++
++&cpu1 {
++	operating-points-v2 = <&a9_little_opp>;
++};
++
++&cpu2 {
++	operating-points-v2 = <&a9_little_opp>;
++};
++
++&cpu3 {
++	operating-points-v2 = <&a9_little_opp>;
++};
++
++&cpu4 {
++	operating-points-v2 = <&a9_big_opp>;
++};
++
++&cpu5 {
++	operating-points-v2 = <&a9_big_opp>;
++};
++
++&cpu6 {
++	operating-points-v2 = <&a9_big_opp>;
++};
++
++&cpu7 {
++	operating-points-v2 = <&a9_big_opp>;
++};
++
++/* The phone's own storage. Same block as in the MT8183, whose description leaves it out */
++&{/soc} {
++	ufsphy: phy@11fa0000 {
++		compatible = "mediatek,mt8183-ufsphy";
++		reg = <0 0x11fa0000 0 0xc000>;
++		clocks = <&infracfg CLK_INFRA_UNIPRO_SCK>, <&infracfg CLK_INFRA_UFS_MP_SAP_BCLK>;
++		clock-names = "unipro", "mp";
++		#phy-cells = <0>;
++	};
++
++	ufshci: ufs@11270000 {
++		compatible = "mediatek,mt8183-ufshci";
++		reg = <0 0x11270000 0 0x2300>;
++		interrupts = <GIC_SPI 80 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&infracfg CLK_INFRA_UFS>;
++		clock-names = "ufs";
++		freq-table-hz = <0 0>;
++		phys = <&ufsphy>;
++		vcc-supply = <&mt6358_vemc_reg>;
++		lanes-per-direction = <1>;
++		/* disk, first block, blocks (4096 bytes): userdata, boot, recovery */
++		a9,writable = <2 1189888 14415096>, <2 145152 8192>, <2 264 8192>;
++	};
++};
++
++&mt6358_vemc_reg {
++	regulator-always-on;
++	regulator-boot-on;
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771.dtsi b/arch/arm64/boot/dts/mediatek/mt6771.dtsi
+new file mode 100644
+index 000000000..d4f1b39bd
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6771.dtsi
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* From the Gigaset GS4 port in postmarketOS and linux-mediatek. CPU idle and frequency scaling fail with this firmware. */
++#include "mt8183.dtsi"
++
++/ {
++	compatible = "mediatek,mt6771";
++
++	cpus {
++		cpu@0 {
++			/delete-property/ cpu-idle-states;
++			/delete-property/ operating-points-v2;
++		};
++		cpu@1 {
++			/delete-property/ cpu-idle-states;
++			/delete-property/ operating-points-v2;
++		};
++		cpu@2 {
++			/delete-property/ cpu-idle-states;
++			/delete-property/ operating-points-v2;
++		};
++		cpu@3 {
++			/delete-property/ cpu-idle-states;
++			/delete-property/ operating-points-v2;
++		};
++		cpu@100 {
++			/delete-property/ cpu-idle-states;
++			/delete-property/ operating-points-v2;
++		};
++		cpu@101 {
++			/delete-property/ cpu-idle-states;
++			/delete-property/ operating-points-v2;
++		};
++		cpu@102 {
++			/delete-property/ cpu-idle-states;
++			/delete-property/ operating-points-v2;
++		};
++		cpu@103 {
++			/delete-property/ cpu-idle-states;
++			/delete-property/ operating-points-v2;
++		};
++		/delete-node/ idle-states;
++	};
++};
+diff --git a/drivers/cpufreq/cpufreq-dt-platdev.c b/drivers/cpufreq/cpufreq-dt-platdev.c
+index 9de507f28..4a3d24f83 100644
+--- a/drivers/cpufreq/cpufreq-dt-platdev.c
++++ b/drivers/cpufreq/cpufreq-dt-platdev.c
+@@ -141,6 +141,7 @@ static const struct of_device_id blocklist[] __initconst = {
+ 	{ .compatible = "mediatek,mt817x", },
+ 	{ .compatible = "mediatek,mt8173", },
+ 	{ .compatible = "mediatek,mt8176", },
++	{ .compatible = "mediatek,mt6771", },
+ 	{ .compatible = "mediatek,mt8183", },
+ 	{ .compatible = "mediatek,mt8186", },
+ 	{ .compatible = "mediatek,mt8365", },
+diff --git a/drivers/cpufreq/mediatek-cpufreq.c b/drivers/cpufreq/mediatek-cpufreq.c
+index 7dc691391..f3a682c11 100644
+--- a/drivers/cpufreq/mediatek-cpufreq.c
++++ b/drivers/cpufreq/mediatek-cpufreq.c
+@@ -782,6 +782,7 @@ static const struct of_device_id mtk_cpufreq_machines[] __initconst __maybe_unus
+ 	{ .compatible = "mediatek,mt817x", .data = &mt2701_platform_data },
+ 	{ .compatible = "mediatek,mt8173", .data = &mt2701_platform_data },
+ 	{ .compatible = "mediatek,mt8176", .data = &mt2701_platform_data },
++	{ .compatible = "mediatek,mt6771", .data = &mt8183_platform_data },
+ 	{ .compatible = "mediatek,mt8183", .data = &mt8183_platform_data },
+ 	{ .compatible = "mediatek,mt8186", .data = &mt8186_platform_data },
+ 	{ .compatible = "mediatek,mt8365", .data = &mt2701_platform_data },
+diff --git a/drivers/gpu/drm/panfrost/panfrost_job.c b/drivers/gpu/drm/panfrost/panfrost_job.c
+index 5d05c47f8..84932c4b0 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_job.c
++++ b/drivers/gpu/drm/panfrost/panfrost_job.c
+@@ -23,7 +23,7 @@
+ #include "panfrost_dump.h"
+ 
+ #define MAX_JM_CTX_PER_FILE 64
+-#define JOB_TIMEOUT_MS 500
++#define JOB_TIMEOUT_MS 2000
+ 
+ #define job_write(dev, reg, data) writel(data, dev->iomem + (reg))
+ #define job_read(dev, reg) readl(dev->iomem + (reg))
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index 5ffe8b46d..d775ca2a6 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -9,7 +9,16 @@
+ #include <linux/of_reserved_mem.h>
+ #include <linux/overflow.h>
+ #include <linux/platform_data/simplefb.h>
++#include <linux/backlight.h>
++#include <linux/iopoll.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/math64.h>
++#include <linux/moduleparam.h>
++#include <linux/mutex.h>
++#include <linux/dma-mapping.h>
+ #include <linux/platform_device.h>
++#include <linux/wait.h>
+ #include <linux/pm.h>
+ #include <linux/pm_domain.h>
+ #include <linux/regulator/consumer.h>
+@@ -21,11 +30,12 @@
+ #include <drm/drm_damage_helper.h>
+ #include <drm/drm_device.h>
+ #include <drm/drm_drv.h>
+-#include <drm/drm_fbdev_shmem.h>
++#include <drm/drm_fb_dma_helper.h>
++#include <drm/drm_fbdev_dma.h>
+ #include <drm/drm_framebuffer.h>
+ #include <drm/drm_gem_atomic_helper.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
+-#include <drm/drm_gem_shmem_helper.h>
++#include <drm/drm_gem_dma_helper.h>
+ #include <drm/drm_managed.h>
+ #include <drm/drm_modeset_helper.h>
+ #include <drm/drm_modeset_helper_vtables.h>
+@@ -229,6 +239,27 @@ static int simplefb_get_panel_height_mm_of(struct drm_device *dev,
+ struct simpledrm_device {
+ 	struct drm_sysfb_device sysfb;
+ 
++	/* MediaTek overlay engine the bootloader left running, NULL without one */
++	void __iomem *ovl;
++	spinlock_t ovl_lock;
++	wait_queue_head_t ovl_wait;
++	bool ovl_pending;
++	u32 ovl_addr, ovl_pitch;
++
++	/* PWM that drives the panel's backlight, NULL without one */
++	void __iomem *light;
++	struct backlight_device *backlight;
++	/* Picture that stays on while the output is off, see "ambient" */
++	struct drm_framebuffer *ambient_fb;
++	/* The output is on */
++	bool lit;
++
++	/* Display link to the panel, NULL without one, and whether the panel sleeps */
++	void __iomem *link;
++	bool asleep;
++	u32 link_mode;
++	unsigned long slept;
++
+ 	/* clocks */
+ #if defined CONFIG_OF && defined CONFIG_COMMON_CLK
+ 	unsigned int clk_count;
+@@ -619,6 +650,370 @@ static const struct drm_plane_helper_funcs simpledrm_primary_plane_helper_funcs
+ 	DRM_SYSFB_PLANE_HELPER_FUNCS,
+ };
+ 
++/*
++ * Direct scanout: instead of copying each picture into the bootloader's
++ * framebuffer, layer 0 of the overlay engine is pointed at the picture. The
++ * registers act at once, so they are written when a frame has ended.
++ */
++
++#define OVL_INTEN		0x0004
++#define OVL_INTSTA		0x0008
++#define OVL_FME_CPL		BIT(1)
++#define OVL_SRC_CON		0x002c
++#define OVL_L0_CON		0x0030
++#define OVL_CON_ALPHA_EN	BIT(8)
++#define OVL_L0_PITCH		0x0044
++#define OVL_L0_ADDR		0x0f40
++
++/* Backlight PWM, already set up by the bootloader */
++#define LIGHT_EN		0x0000
++#define LIGHT_DUTY		0x001c
++#define LIGHT_DIRECT		0x0080
++#define LIGHT_MAX		1023
++#define LIGHT_MIN		8
++
++/* Display link (DSI) that streams the pictures to the panel */
++#define LINK_BASE		0x14014000
++#define LINK_START		0x0000
++#define LINK_STATUS		0x000c
++#define LINK_COMMAND_DONE	BIT(1)
++#define LINK_FRAME_DONE		BIT(3)
++#define LINK_BUSY		BIT(31)
++#define LINK_MODE		0x0014
++#define LINK_MODE_MASK		0x3
++#define LINK_QUEUE_SIZE		0x0060
++#define LINK_QUEUE		0x0200
++
++static bool panel_sleep = true;
++module_param(panel_sleep, bool, 0644);
++MODULE_PARM_DESC(panel_sleep, "Let the panel sleep while the screen is dark");
++
++static int simpledrm_link_command(struct simpledrm_device *sdev, u8 command)
++{
++	u32 v;
++	int ret;
++
++	ret = readl_poll_timeout(sdev->link + LINK_STATUS, v, !(v & LINK_BUSY), 20, 50000);
++	if (ret)
++		return ret;
++	writel(0, sdev->link + LINK_STATUS);
++	/* Short packet without a parameter, in low power mode */
++	writel(command << 16 | 0x05 << 8, sdev->link + LINK_QUEUE);
++	writel((readl(sdev->link + LINK_QUEUE_SIZE) & ~0x3f) | 1, sdev->link + LINK_QUEUE_SIZE);
++	writel(0, sdev->link + LINK_START);
++	writel(1, sdev->link + LINK_START);
++
++	return readl_poll_timeout(sdev->link + LINK_STATUS, v, v & LINK_COMMAND_DONE, 20, 50000);
++}
++
++static void simpledrm_link_stream(struct simpledrm_device *sdev)
++{
++	writel(sdev->link_mode, sdev->link + LINK_MODE);
++	writel(0, sdev->link + LINK_START);
++	writel(1, sdev->link + LINK_START);
++}
++
++/* Both run under ambient_lock. The times are the least the panel needs after each command. */
++static void simpledrm_panel_wake(struct simpledrm_device *sdev)
++{
++	unsigned long ready = sdev->slept + msecs_to_jiffies(120);
++	int ret;
++
++	if (!sdev->asleep)
++		return;
++	if (time_before(jiffies, ready))
++		msleep(jiffies_to_msecs(ready - jiffies));
++	ret = simpledrm_link_command(sdev, 0x11);
++	msleep(120);
++	ret = ret ?: simpledrm_link_command(sdev, 0x29);
++	simpledrm_link_stream(sdev);
++	sdev->asleep = false;
++	if (ret)
++		drm_warn(&sdev->sysfb.dev, "panel did not take the wake commands\n");
++	/* The first frame reaches the panel before the light goes on */
++	msleep(40);
++}
++
++static void simpledrm_panel_sleep(struct simpledrm_device *sdev)
++{
++	u32 v;
++	int ret;
++
++	if (!sdev->link || sdev->asleep || !panel_sleep)
++		return;
++	sdev->link_mode = readl(sdev->link + LINK_MODE);
++	if (!(sdev->link_mode & LINK_MODE_MASK))
++		return;
++	/* The stream ends with the current frame */
++	writel(0, sdev->link + LINK_STATUS);
++	writel(0, sdev->link + LINK_START);
++	writel(sdev->link_mode & ~LINK_MODE_MASK, sdev->link + LINK_MODE);
++	ret = readl_poll_timeout(sdev->link + LINK_STATUS, v, v & LINK_FRAME_DONE, 100, 100000);
++	ret = ret ?: simpledrm_link_command(sdev, 0x28);
++	msleep(20);
++	ret = ret ?: simpledrm_link_command(sdev, 0x10);
++	sdev->slept = jiffies;
++	sdev->asleep = true;
++	if (ret) {
++		drm_warn(&sdev->sysfb.dev, "panel did not take the sleep commands, leaving it on\n");
++		panel_sleep = false;
++		simpledrm_panel_wake(sdev);
++	}
++}
++
++/*
++ * Always-on display: with this set, switching the output off leaves the last picture and the backlight as they are.
++ * Denial draws the clock and dims the light before it does that.
++ */
++static bool ambient;
++/* Without this the always-on picture is kept but not lit, so it can be shown for a moment at any time */
++static bool ambient_light = true;
++static struct simpledrm_device *ambient_dev;
++static DEFINE_MUTEX(ambient_lock);
++
++static void simpledrm_ambient_apply(void)
++{
++	struct simpledrm_device *sdev = ambient_dev;
++	bool on = ambient ? ambient_light : sdev && sdev->lit;
++
++	lockdep_assert_held(&ambient_lock);
++	if (!sdev || (!ambient && !sdev->lit) || on == (sdev->backlight->props.power == BACKLIGHT_POWER_ON))
++		return;
++	if (on) {
++		writel(BIT(0), sdev->ovl + OVL_SRC_CON);
++		simpledrm_panel_wake(sdev);
++		msleep(40);
++		backlight_enable(sdev->backlight);
++	} else {
++		backlight_disable(sdev->backlight);
++		/* No layer, so the picture is not read from memory all the time */
++		writel(0, sdev->ovl + OVL_SRC_CON);
++		simpledrm_panel_sleep(sdev);
++	}
++}
++
++static int ambient_set(const char *val, const struct kernel_param *kp)
++{
++	int ret;
++
++	mutex_lock(&ambient_lock);
++	ret = param_set_bool(val, kp);
++	if (!ret)
++		simpledrm_ambient_apply();
++	mutex_unlock(&ambient_lock);
++
++	return ret;
++}
++
++static const struct kernel_param_ops ambient_ops = {
++	.set = ambient_set,
++	.get = param_get_bool,
++};
++module_param_cb(ambient, &ambient_ops, &ambient, 0644);
++MODULE_PARM_DESC(ambient, "Keep the last picture while the output is off");
++module_param_cb(ambient_light, &ambient_ops, &ambient_light, 0644);
++MODULE_PARM_DESC(ambient_light, "Light the picture kept by ambient");
++
++static int simpledrm_light_update(struct backlight_device *bl)
++{
++	struct simpledrm_device *sdev = bl_get_data(bl);
++	u32 level = backlight_get_brightness(bl);
++
++	/* Takes changes at once; without this the duty is held back and off has no effect */
++	writel(3, sdev->light + LIGHT_DIRECT);
++	if (level)
++		writel(max(level, LIGHT_MIN) << 16 | LIGHT_MAX, sdev->light + LIGHT_DUTY);
++	writel(level ? 1 : 0, sdev->light + LIGHT_EN);
++
++	return 0;
++}
++
++static const struct backlight_ops simpledrm_light_ops = {
++	.options = BL_CORE_SUSPENDRESUME,
++	.update_status = simpledrm_light_update,
++};
++
++static int simpledrm_light_init(struct simpledrm_device *sdev, struct platform_device *pdev)
++{
++	struct resource *res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "light");
++	struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.max_brightness = LIGHT_MAX,
++		.brightness = LIGHT_MAX * 60 / 100,
++		.scale = BACKLIGHT_SCALE_LINEAR,
++	};
++
++	if (!res)
++		return 0;
++
++	sdev->light = devm_ioremap(&pdev->dev, res->start, resource_size(res));
++	if (!sdev->light)
++		return -ENOMEM;
++	sdev->backlight = devm_backlight_device_register(&pdev->dev, "panel", &pdev->dev, sdev,
++							 &simpledrm_light_ops, &props);
++	if (IS_ERR(sdev->backlight))
++		return PTR_ERR(sdev->backlight);
++
++	sdev->lit = true;
++	ambient_dev = sdev;
++
++	return backlight_update_status(sdev->backlight);
++}
++
++static void simpledrm_ovl_write(struct simpledrm_device *sdev)
++{
++	u32 pitch = readl(sdev->ovl + OVL_L0_PITCH) & ~0xffff;
++
++	writel(pitch | sdev->ovl_pitch, sdev->ovl + OVL_L0_PITCH);
++	/* The pictures carry no transparency, so their unused byte must not count as one */
++	writel(readl(sdev->ovl + OVL_L0_CON) & ~OVL_CON_ALPHA_EN, sdev->ovl + OVL_L0_CON);
++	writel(sdev->ovl_addr, sdev->ovl + OVL_L0_ADDR);
++	writel(BIT(0), sdev->ovl + OVL_SRC_CON);
++	sdev->ovl_pending = false;
++}
++
++static irqreturn_t simpledrm_ovl_irq(int irq, void *data)
++{
++	struct simpledrm_device *sdev = data;
++	u32 status = readl(sdev->ovl + OVL_INTSTA);
++
++	writel(0, sdev->ovl + OVL_INTSTA);
++	if (!(status & OVL_FME_CPL))
++		return status ? IRQ_HANDLED : IRQ_NONE;
++
++	spin_lock(&sdev->ovl_lock);
++	if (sdev->ovl_pending) {
++		simpledrm_ovl_write(sdev);
++		writel(0, sdev->ovl + OVL_INTEN);
++		wake_up(&sdev->ovl_wait);
++	}
++	spin_unlock(&sdev->ovl_lock);
++
++	return IRQ_HANDLED;
++}
++
++static void simpledrm_ovl_plane_atomic_update(struct drm_plane *plane,
++					      struct drm_atomic_commit *state)
++{
++	struct simpledrm_device *sdev = container_of(plane, struct simpledrm_device, primary_plane);
++	struct drm_plane_state *plane_state = drm_atomic_get_new_plane_state(state, plane);
++	struct drm_framebuffer *fb = plane_state->fb;
++	unsigned long flags;
++	bool frames;
++
++	mutex_lock(&ambient_lock);
++	if (!ambient || ambient_light)
++		simpledrm_panel_wake(sdev);
++	frames = !sdev->asleep;
++	mutex_unlock(&ambient_lock);
++
++	spin_lock_irqsave(&sdev->ovl_lock, flags);
++	sdev->ovl_addr = lower_32_bits(drm_fb_dma_get_gem_addr(fb, plane_state, 0));
++	sdev->ovl_pitch = fb->pitches[0];
++	sdev->ovl_pending = true;
++	writel(0, sdev->ovl + OVL_INTSTA);
++	if (frames)
++		writel(OVL_FME_CPL, sdev->ovl + OVL_INTEN);
++	else
++		simpledrm_ovl_write(sdev);
++	spin_unlock_irqrestore(&sdev->ovl_lock, flags);
++
++	/* The previous picture may be drawn over once this returns */
++	if (wait_event_timeout(sdev->ovl_wait, !READ_ONCE(sdev->ovl_pending),
++			       msecs_to_jiffies(50)))
++		goto light;
++
++	spin_lock_irqsave(&sdev->ovl_lock, flags);
++	if (sdev->ovl_pending) {
++		drm_warn_once(plane->dev, "no end of frame seen, switching the picture anyway\n");
++		simpledrm_ovl_write(sdev);
++		writel(0, sdev->ovl + OVL_INTEN);
++	}
++	spin_unlock_irqrestore(&sdev->ovl_lock, flags);
++
++light:
++	if (sdev->ambient_fb) {
++		drm_framebuffer_put(sdev->ambient_fb);
++		sdev->ambient_fb = NULL;
++	}
++	/* After screen off, once the new picture is there */
++	mutex_lock(&ambient_lock);
++	sdev->lit = true;
++	if (ambient && !ambient_light)
++		writel(0, sdev->ovl + OVL_SRC_CON);
++	simpledrm_ambient_apply();
++	mutex_unlock(&ambient_lock);
++}
++
++static void simpledrm_ovl_plane_atomic_disable(struct drm_plane *plane,
++					       struct drm_atomic_commit *state)
++{
++	struct simpledrm_device *sdev = container_of(plane, struct simpledrm_device, primary_plane);
++	struct drm_plane_state *old = drm_atomic_get_old_plane_state(state, plane);
++
++	mutex_lock(&ambient_lock);
++	sdev->lit = false;
++	if (ambient && old && old->fb) {
++		/* The display keeps reading this memory, so it must not be given back yet */
++		drm_framebuffer_get(old->fb);
++		if (sdev->ambient_fb)
++			drm_framebuffer_put(sdev->ambient_fb);
++		sdev->ambient_fb = old->fb;
++		simpledrm_ambient_apply();
++		mutex_unlock(&ambient_lock);
++		return;
++	}
++	mutex_unlock(&ambient_lock);
++
++	backlight_disable(sdev->backlight);
++	/* No layer: the engine shows its black background */
++	writel(0, sdev->ovl + OVL_SRC_CON);
++	msleep(20);
++	mutex_lock(&ambient_lock);
++	simpledrm_panel_sleep(sdev);
++	mutex_unlock(&ambient_lock);
++}
++
++static const struct drm_plane_helper_funcs simpledrm_ovl_plane_helper_funcs = {
++	.atomic_check = drm_sysfb_plane_helper_atomic_check,
++	.atomic_update = simpledrm_ovl_plane_atomic_update,
++	.atomic_disable = simpledrm_ovl_plane_atomic_disable,
++};
++
++static int simpledrm_ovl_init(struct simpledrm_device *sdev, struct platform_device *pdev)
++{
++	struct resource *res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "ovl");
++	int irq, ret;
++
++	if (!res)
++		return 0;
++
++	spin_lock_init(&sdev->ovl_lock);
++	init_waitqueue_head(&sdev->ovl_wait);
++	sdev->ovl = devm_ioremap(&pdev->dev, res->start, resource_size(res));
++	if (!sdev->ovl)
++		return -ENOMEM;
++
++	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	writel(0, sdev->ovl + OVL_INTEN);
++	writel(0, sdev->ovl + OVL_INTSTA);
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	ret = devm_request_irq(&pdev->dev, irq, simpledrm_ovl_irq, 0, "ovl-flip", sdev);
++	if (ret)
++		return ret;
++
++	if (of_machine_is_compatible("mediatek,mt6771"))
++		sdev->link = devm_ioremap(&pdev->dev, LINK_BASE, 0x1000);
++
++	return simpledrm_light_init(sdev, pdev);
++}
++
+ static const struct drm_plane_funcs simpledrm_primary_plane_funcs = {
+ 	DRM_SYSFB_PLANE_FUNCS,
+ 	.destroy = drm_plane_cleanup,
+@@ -777,6 +1172,14 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 	}
+ 
+ 	sysfb->fb_mode = drm_sysfb_mode(width, height, width_mm, height_mm);
++	if (of_node) {
++		u32 refresh;
++
++		/* The panel's true rate, so that nobody paces frames for 60 Hz by mistake */
++		if (!of_property_read_u32(of_node, "refresh-millihertz", &refresh))
++			sysfb->fb_mode.clock = div_u64((u64)sysfb->fb_mode.htotal *
++						       sysfb->fb_mode.vtotal * refresh, 1000000);
++	}
+ 	sysfb->fb_format = format;
+ 	sysfb->fb_pitch = stride;
+ 
+@@ -884,8 +1287,15 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 				       DRM_PLANE_TYPE_PRIMARY, NULL);
+ 	if (ret)
+ 		return ERR_PTR(ret);
+-	drm_plane_helper_add(primary_plane, &simpledrm_primary_plane_helper_funcs);
+-	drm_plane_enable_fb_damage_clips(primary_plane);
++	ret = simpledrm_ovl_init(sdev, pdev);
++	if (ret)
++		return ERR_PTR(ret);
++	if (sdev->ovl) {
++		drm_plane_helper_add(primary_plane, &simpledrm_ovl_plane_helper_funcs);
++	} else {
++		drm_plane_helper_add(primary_plane, &simpledrm_primary_plane_helper_funcs);
++		drm_plane_enable_fb_damage_clips(primary_plane);
++	}
+ 
+ 	/* CRTC */
+ 
+@@ -909,7 +1319,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 
+ 	connector = &sdev->connector;
+ 	ret = drm_connector_init(dev, connector, &simpledrm_connector_funcs,
+-				 DRM_MODE_CONNECTOR_Unknown);
++				 sdev->ovl ? DRM_MODE_CONNECTOR_DSI : DRM_MODE_CONNECTOR_Unknown);
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 	drm_connector_helper_add(connector, &simpledrm_connector_helper_funcs);
+@@ -932,8 +1342,8 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ DEFINE_DRM_GEM_FOPS(simpledrm_fops);
+ 
+ static struct drm_driver simpledrm_driver = {
+-	DRM_GEM_SHMEM_DRIVER_OPS,
+-	DRM_FBDEV_SHMEM_DRIVER_OPS,
++	DRM_GEM_DMA_DRIVER_OPS,
++	DRM_FBDEV_DMA_DRIVER_OPS,
+ 	.name			= DRIVER_NAME,
+ 	.desc			= DRIVER_DESC,
+ 	.major			= DRIVER_MAJOR,
+diff --git a/drivers/iio/light/stk3310.c b/drivers/iio/light/stk3310.c
+index 7c8a1d2b2..cc91ed2f7 100644
+--- a/drivers/iio/light/stk3310.c
++++ b/drivers/iio/light/stk3310.c
+@@ -13,6 +13,7 @@
+ #include <linux/err.h>
+ #include <linux/i2c.h>
+ #include <linux/interrupt.h>
++#include <linux/math64.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/pm.h>
+@@ -54,6 +55,7 @@
+ #define STK3311S34_CHIP_ID_VAL			0x1E
+ #define STK3311X_CHIP_ID_VAL			0x12
+ #define STK3335_CHIP_ID_VAL			0x51
++#define STK333X_CHIP_ID_VAL			0x5F
+ #define STK3310_PSINT_EN			0x01
+ #define STK3310_PS_MAX_VAL			0xFFFF
+ 
+@@ -102,6 +104,7 @@ static const u8 stk3310_chip_ids[] = {
+ 	STK3311X_CHIP_ID_VAL,
+ 	STK3311_CHIP_ID_VAL,
+ 	STK3335_CHIP_ID_VAL,
++	STK333X_CHIP_ID_VAL,
+ };
+ 
+ /* Estimate maximum proximity values with regard to measurement scale. */
+@@ -418,6 +421,19 @@ static int stk3310_read_raw(struct iio_dev *indio_dev,
+ 
+ 		*val = stk3310_scale_table[index][0];
+ 		*val2 = stk3310_scale_table[index][1];
++
++		/* A longer measurement counts more light; the scale refers to 741 us */
++		if (chan->type == IIO_LIGHT) {
++			u64 scale = (*val * 1000000ULL + *val2) * 741;
++			unsigned int it, rest;
++
++			ret = regmap_field_read(data->reg_als_it, &it);
++			if (ret < 0)
++				return ret;
++			scale = div_u64(scale, stk3310_it_table[it][0] * 1000000 + stk3310_it_table[it][1]);
++			*val = div_u64_rem(scale, 1000000, &rest);
++			*val2 = rest;
++		}
+ 		return IIO_VAL_INT_PLUS_MICRO;
+ 	}
+ 
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index 201497915..b91bf4abc 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -3088,6 +3088,60 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
+ 	return 0;
+ }
+ 
++/*
++ * A9: what is stored can only be changed inside the areas listed in "a9,writable" (disk, first block, blocks). Everything
++ * else, such as the calibration, can only be read. No list means no changes at all.
++ */
++static u32 ufshcd_writable[12];
++static int ufshcd_writable_n;
++
++static bool ufshcd_command_writes_allowed(struct scsi_cmnd *cmd)
++{
++	u64 first, count;
++	int i;
++
++	switch (cmd->cmnd[0]) {
++	case WRITE_10:
++		first = get_unaligned_be32(&cmd->cmnd[2]);
++		count = get_unaligned_be16(&cmd->cmnd[7]);
++		break;
++	case WRITE_16:
++		first = get_unaligned_be64(&cmd->cmnd[2]);
++		count = get_unaligned_be32(&cmd->cmnd[10]);
++		break;
++	default:
++		return false;
++	}
++	for (i = 0; i + 2 < ufshcd_writable_n; i += 3)
++		if (cmd->device->lun == ufshcd_writable[i] && first >= ufshcd_writable[i + 1] && count <= ufshcd_writable[i + 2] &&
++		    first - ufshcd_writable[i + 1] <= ufshcd_writable[i + 2] - count)
++			return true;
++	return false;
++}
++
++static bool ufshcd_command_only_reads(struct scsi_cmnd *cmd)
++{
++	switch (cmd->cmnd[0]) {
++	case TEST_UNIT_READY:
++	case REQUEST_SENSE:
++	case INQUIRY:
++	case MODE_SENSE:
++	case MODE_SENSE_10:
++	case START_STOP:
++	case READ_CAPACITY:
++	case SERVICE_ACTION_IN_16:
++	case REPORT_LUNS:
++	case MAINTENANCE_IN:
++	case READ_6:
++	case READ_10:
++	case READ_16:
++	case SYNCHRONIZE_CACHE:
++	case SYNCHRONIZE_CACHE_16:
++		return true;
++	}
++	return false;
++}
++
+ /**
+  * ufshcd_queuecommand - main entry point for SCSI requests
+  * @host: SCSI host pointer
+@@ -3098,6 +3152,13 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
+ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
+ 					       struct scsi_cmnd *cmd)
+ {
++	if (!blk_mq_is_reserved_rq(scsi_cmd_to_rq(cmd)) && !ufshcd_command_only_reads(cmd) &&
++	    !ufshcd_command_writes_allowed(cmd)) {
++		cmd->result = DID_ABORT << 16;
++		scsi_done(cmd);
++		return 0;
++	}
++
+ 	struct ufs_hba *hba = shost_priv(host);
+ 	int tag = scsi_cmd_to_rq(cmd)->tag;
+ 	int err = 0;
+@@ -10939,6 +11000,13 @@ static void ufshcd_wl_shutdown(struct scsi_device *sdev)
+ 		scsi_device_set_state(sdev, SDEV_OFFLINE);
+ 		mutex_unlock(&sdev->state_mutex);
+ 	}
++	/*
++	 * A9: the bootloader crashes once when it finds the storage switched off. The disks have already written their
++	 * caches at this point, so it simply stays on.
++	 */
++	if (of_device_is_compatible(hba->dev->of_node, "mediatek,mt8183-ufshci"))
++		return;
++
+ 	__ufshcd_wl_suspend(hba, UFS_SHUTDOWN_PM);
+ 
+ 	/*
+@@ -11299,6 +11367,15 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
+ 	if (host->rpm_autosuspend_delay == 0)
+ 		host->rpm_autosuspend_delay = RPM_AUTOSUSPEND_DELAY_MS;
+ 
++	err = of_property_read_variable_u32_array(hba->dev->of_node, "a9,writable", ufshcd_writable, 3, ARRAY_SIZE(ufshcd_writable));
++	ufshcd_writable_n = err > 0 ? err : 0;
++#ifdef A9_TEST_RANGE	/* emulator only */
++	ufshcd_writable[0] = 0;
++	ufshcd_writable[1] = 1024;
++	ufshcd_writable[2] = 1024;
++	ufshcd_writable_n = 3;
++#endif
++
+ 	hba->max_pwr_info.is_valid = false;
+ 
+ 	/* Initialize work queues */
+diff --git a/drivers/ufs/host/ufs-mediatek.c b/drivers/ufs/host/ufs-mediatek.c
+index 4f5a396dd..ee3217169 100644
+--- a/drivers/ufs/host/ufs-mediatek.c
++++ b/drivers/ufs/host/ufs-mediatek.c
+@@ -1308,6 +1308,11 @@ static int ufs_mtk_init(struct ufs_hba *hba)
+ 	if (host->caps & UFS_MTK_CAP_DISABLE_MCQ)
+ 		hba->quirks |= UFSHCD_QUIRK_BROKEN_LSDBS_CAP;
+ 
++	/* A9: the link does not come back from hibernation, so it stays awake */
++	if (of_device_is_compatible(dev->of_node, "mediatek,mt8183-ufshci"))
++		hba->caps &= ~(UFSHCD_CAP_RPM_AUTOSUSPEND | UFSHCD_CAP_CLK_GATING |
++			       UFSHCD_CAP_CLK_SCALING | UFSHCD_CAP_WB_EN);
++
+ 	ufs_mtk_init_clocks(hba);
+ 
+ 	/*
+diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
+index c53988c9b..207cdbe36 100644
+--- a/drivers/usb/mtu3/mtu3_plat.c
++++ b/drivers/usb/mtu3/mtu3_plat.c
+@@ -32,8 +32,11 @@ int ssusb_check_clocks(struct ssusb_mtk *ssusb, u32 ex_clks)
+ 	ret = readl_poll_timeout(ibase + U3D_SSUSB_IP_PW_STS1, value,
+ 			(check_val == (value & check_val)), 100, 20000);
+ 	if (ret) {
+-		dev_err(ssusb->dev, "clks of sts1 are not stable!\n");
+-		return ret;
++		/* A9 Pro bring-up: show which clock is missing, go on if the USB 2 side runs */
++		dev_err(ssusb->dev, "clks of sts1 are not stable! want %08x have %08x sts2 %08x\n",
++			check_val, value, readl(ibase + U3D_SSUSB_IP_PW_STS2));
++		if (!(readl(ibase + U3D_SSUSB_IP_PW_STS2) & SSUSB_U2_MAC_SYS_RST_B_STS))
++			return ret;
+ 	}
+ 
+ 	ret = readl_poll_timeout(ibase + U3D_SSUSB_IP_PW_STS2, value,

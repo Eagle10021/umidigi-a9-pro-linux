@@ -1,0 +1,11 @@
+[Unit]
+Description=Double tap lights the dark screen
+After=start-sensors.service start-touch.service
+
+[Service]
+ExecStart=/usr/local/sbin/tap-to-wake
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

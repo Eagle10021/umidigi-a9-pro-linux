@@ -1,0 +1,13 @@
+[Unit]
+Description=Battery settings: deep sleep, fast charging, charge limit
+After=start-sensors.service
+Wants=start-sensors.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do [ -e /sys/module/a9_battery/parameters/fast ] && exit 0; sleep 1; done; exit 1'
+ExecStart=/usr/local/sbin/phone-power apply
+
+[Install]
+WantedBy=multi-user.target

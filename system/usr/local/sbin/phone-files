@@ -1,0 +1,103 @@
+#!/usr/bin/python3
+"""Shows the phone's folders to a computer on the cable (MTP). They appear once the phone is unlocked after plugging in,
+and go away with the cable. The file function is added beside the cable network, which pauses for about a second then."""
+import json, os, pathlib, signal, socket, subprocess, sys, threading, time
+WANTED = pathlib.Path("/run/phone-usb/cable")      # from phone-usb: files, net (the cable network alone) or off
+GADGET = pathlib.Path("/sys/kernel/config/usb_gadget/a9")
+FUNCTION, LINK, MOUNT = GADGET / "functions/ffs.mtp", GADGET / "configs/c.1/ffs.mtp", pathlib.Path("/dev/ffs-mtp")
+port = os.listdir("/sys/class/udc")[0]
+server, gave_up = None, threading.Event()
+
+
+def plugged(): return pathlib.Path(f"/sys/class/udc/{port}/state").read_text().strip() == "configured"
+def say(*text): print(*text, flush=True)
+
+
+def wait_for(test, seconds):
+    end = time.monotonic() + seconds
+    while not (done := test()) and time.monotonic() < end: time.sleep(.1)
+    return done
+
+
+def bind(on):
+    try: (GADGET / "UDC").write_text((port if on else "") + "\n")
+    except OSError as error: say("USB port", "on:" if on else "off:", error)
+
+
+def locked():
+    """Denial refuses system controls while it is locked; asking for the flashlight's state changes nothing."""
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(3); s.connect("/run/user/1000/denial/control.sock"); s.sendall(b'{"version":1,"id":1,"method":"flashlight.get"}\n')
+            return not json.loads(s.makefile().readline())["ok"]
+    except (OSError, ValueError, KeyError): return True
+
+
+def listen(log):
+    """umtprd stops answering for good after a read error, which a reset by the computer right after plugging in can cause."""
+    for line in log:
+        if "Error" in line: say(line.strip())
+        if "Read Error" in line: gave_up.set()
+
+
+def stop_server():
+    global server
+    if server:
+        server.terminate()
+        try: server.wait(3)
+        except subprocess.TimeoutExpired: server.kill(); server.wait()
+        server = None
+    if os.path.ismount(MOUNT): subprocess.run(["umount", str(MOUNT)])
+
+
+def wanted():
+    try: return WANTED.read_text().strip()
+    except OSError: return "files"
+
+
+def bound(): return (GADGET / "UDC").read_text().strip() != ""
+
+
+def hide(port_on=True):
+    """The port goes on last: closing the file program makes the kernel switch the port off."""
+    linked = LINK.is_symlink()
+    if linked: bind(False); LINK.unlink()
+    stop_server()
+    try: FUNCTION.rmdir()
+    except OSError: pass
+    if port_on and not bound(): time.sleep(.3); bind(True)
+
+
+def show():
+    """True when the computer accepted the folders. The port is touched only once the file program is ready."""
+    global server
+    FUNCTION.mkdir(exist_ok=True); MOUNT.mkdir(exist_ok=True)
+    subprocess.run(["mount", "-t", "functionfs", "-o", "uid=1000,gid=1000", "mtp", str(MOUNT)], check=True)
+    # Stopping umtprd leaves its own "quit" order in its queue, which would end the next one at once.
+    subprocess.run(["ipcrm", "-Q", "0x2c192ab2"], stderr=subprocess.DEVNULL)
+    server = subprocess.Popen(["setpriv", "--reuid=1000", "--regid=1000", "--init-groups", "/usr/bin/umtprd"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    gave_up.clear(); threading.Thread(target=listen, args=(server.stderr,), daemon=True).start()
+    if not wait_for((MOUNT / "ep3").exists, 5): say("the file program did not get ready"); hide(); return False
+    time.sleep(.3); bind(False); time.sleep(.3); LINK.symlink_to(FUNCTION); bind(True)
+    if wait_for(plugged, 10): return True
+    say("the computer did not accept the folders; back to the cable network alone"); hide(); return False
+
+
+signal.signal(signal.SIGTERM, lambda *_: (hide(), sys.exit(0)))
+hide(); tries = 0
+while True:
+    want = wanted()
+    if want == "off":
+        if server: hide(False); say("folders hidden, port off")
+        elif bound(): bind(False); say("port off")
+        tries = 0; time.sleep(.5); continue
+    if want == "net" and server: hide(); say("folders hidden"); continue
+    if not bound(): say("USB port was off; on again"); bind(True); time.sleep(1)
+    if not server:
+        if not plugged(): tries = 0
+        elif want == "files" and tries < 4 and not locked():
+            tries += 1
+            if show(): say("folders shown")
+    elif not wait_for(plugged, 3): hide(); tries = 0; say("cable out, folders hidden")
+    elif gave_up.is_set() or server.poll() is not None: say("connection lost, starting again"); hide(); wait_for(plugged, 5); continue
+    time.sleep(1 if server or plugged() else 5)

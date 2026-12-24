@@ -1,0 +1,84 @@
+#!/usr/bin/python3
+"""Turns on processor speed control and keeps the phone cool: full speed for short bursts, slower while it is warm.
+A touch lifts the lowest speed for a moment, so an animation does not start on a slow processor."""
+import fcntl, os, pathlib, select, signal, subprocess, sys, time
+WARM, COOL, HOT = 73, 68, 82                        # degrees: step down above, step up below, straight to the lowest cap above
+CAPS = [1807000, 1612000, 1430000, 1209000, 1027000, 793000]
+SLOWEST, TOUCHED, HOLD = 793000, 1430000, 1.5       # lowest speed at rest and after a touch, and for how long (seconds)
+temperature = pathlib.Path("/sys/class/thermal/thermal_zone0/temp")
+root = pathlib.Path("/sys/devices/system/cpu/cpufreq")
+screen = next(pathlib.Path("/sys/class/drm").glob("card0-*/dpms"))
+panels, seen = {}, None
+
+
+def cap(level):
+    for policy in root.glob("policy*"):
+        (policy / "scaling_max_freq").write_text(str(CAPS[level]))
+
+
+def lowest(speed):
+    for policy in root.glob("policy*"):
+        (policy / "scaling_min_freq").write_text(str(speed))
+
+
+def find_panels():
+    """Opens each touch panel (a device that reports finger positions); looks again only when the device list changes."""
+    global seen
+    names = sorted(n for n in os.listdir("/dev/input") if n.startswith("event"))
+    if names == seen: return
+    seen = names
+    for f in panels: os.close(f)
+    panels.clear()
+    for name in names:
+        f = os.open(f"/dev/input/{name}", os.O_RDONLY | os.O_NONBLOCK); bits = bytearray(8)
+        fcntl.ioctl(f, 0x80084523, bits)            # which absolute axes it has; 0x35 = finger position
+        if int.from_bytes(bits, "little") >> 0x35 & 1: panels[f] = name
+        else: os.close(f)
+
+
+def drain():
+    """Empties the queues. True when a finger was really there; a device that went away also wakes select, for ever."""
+    global seen
+    touched = False
+    for f in list(panels):
+        try:
+            while os.read(f, 24 * 64): touched = True
+        except BlockingIOError: pass
+        except OSError: os.close(f); del panels[f]; seen = None
+    return touched
+
+
+def leave(*_):
+    lowest(SLOWEST); cap(3)                         # without the guard: about the speed the bootloader sets
+    sys.exit(0)
+
+
+if not list(root.glob("policy*")):
+    subprocess.run(["insmod", "/usr/local/lib/a9/mediatek-cpufreq.ko"], check=True)
+    time.sleep(0.5)
+signal.signal(signal.SIGTERM, leave)
+level, resting, until = 3, False, 0
+lowest(SLOWEST); cap(level)
+try:
+    while True:
+        now = int(temperature.read_text()) / 1000
+        new = len(CAPS) - 1 if now > HOT else min(level + 1, len(CAPS) - 1) if now > WARM else max(level - 1, 0) if now < COOL else level
+        dark = screen.read_text().strip() == "Off"  # screen off: slowest speed, straight back when it lights up
+        if dark and until: lowest(SLOWEST); until = 0
+        if new != level or dark != resting:
+            level, resting = new, dark
+            cap(len(CAPS) - 1 if dark else level)
+        if dark:
+            time.sleep(0.2); continue
+        if until > time.monotonic():                # already lifted: look for new touches only twice a second
+            time.sleep(0.5)
+            if select.select(list(panels), [], [], 0)[0] and drain(): until = time.monotonic() + HOLD
+            continue
+        if until: lowest(SLOWEST); until = 0
+        find_panels()
+        if select.select(list(panels), [], [], 0.5)[0]:
+            if not drain(): continue
+            if CAPS[level] >= TOUCHED: lowest(TOUCHED); until = time.monotonic() + HOLD
+            else: time.sleep(0.2)
+finally:
+    lowest(SLOWEST); cap(3)

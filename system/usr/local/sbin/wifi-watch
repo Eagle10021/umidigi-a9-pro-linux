@@ -1,0 +1,17 @@
+#!/bin/sh
+# Reconnects Wi-Fi when the router stops answering while the link still claims to be up.
+# The driver itself needs minutes to notice this.
+bad=0; seen=
+while sleep 15; do
+	gw=$(ip -4 route show default dev wlan0 2>/dev/null | awk '{print $3; exit}')
+	[ -n "$gw" ] || { bad=0; continue; }
+	if ping -c 1 -W 2 -I wlan0 "$gw" >/dev/null 2>&1; then
+		bad=0; seen=$gw; continue
+	fi
+	[ "$seen" = "$gw" ] || continue		# a router that never answers pings says nothing
+	bad=$((bad + 1))
+	[ $bad -ge 3 ] || { ping -c 1 -W 2 -I wlan0 "$gw" >/dev/null 2>&1 && bad=0; continue; }
+	echo "router $gw does not answer, reconnecting"
+	wpa_cli -i wlan0 reassociate >/dev/null 2>&1 || nmcli device reapply wlan0
+	bad=0; sleep 30
+done

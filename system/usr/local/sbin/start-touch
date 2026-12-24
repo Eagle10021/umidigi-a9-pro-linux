@@ -1,0 +1,9 @@
+#!/usr/bin/python3
+"""The bootloader leaves the touch chip in reset (GPIO 2 low). Releases it and starts its driver."""
+import mmap, os, pathlib, time
+driver = pathlib.Path("/sys/bus/i2c/drivers/edt_ft5x06")
+if not (driver / "0-0038").exists():
+    gpio = memoryview(mmap.mmap(os.open("/dev/mem", os.O_RDWR | os.O_SYNC), 0x1000, offset=0x10005000)).cast("I")
+    gpio[0x104 // 4] = 1 << 2
+    time.sleep(0.3)
+    (driver / "bind").write_text("0-0038")

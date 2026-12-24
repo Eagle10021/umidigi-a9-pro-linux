@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AOD Art
+Comment=Pictures on the always-on display
+Exec=/usr/local/bin/aod-art-app
+Icon=local.a9.AodArt
+Categories=Settings;
+StartupWMClass=local.a9.AodArt

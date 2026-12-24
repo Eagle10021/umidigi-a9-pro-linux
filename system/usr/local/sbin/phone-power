@@ -1,0 +1,43 @@
+#!/usr/bin/python3
+"""Battery settings of the phone: deep sleep, fast charging and the charge limit.
+
+phone-power show | apply | set deep_sleep on|off | set fast_charge on|off | set limit 0|60|80 | set check MINUTES (0 = never)
+Kept in /etc/phone-power.json and applied at every start by phone-power.service."""
+import json, pathlib, subprocess, sys
+P = pathlib.Path
+KEPT, CHARGER, CRASHED = P("/etc/phone-power.json"), P("/sys/module/a9_battery/parameters"), P("/var/lib/a9-deep-sleep.trying")
+DEFAULT = dict(deep_sleep=False, fast_charge=False, limit=0, check=30)
+CHOICES = dict(limit=(0, 60, 80), check=(0, 15, 30, 60))
+
+
+def load():
+    try: return {**DEFAULT, **json.loads(KEPT.read_text())}
+    except (OSError, ValueError): return dict(DEFAULT)
+
+
+def running(): return subprocess.run(["systemctl", "-q", "is-active", "deep-sleep"]).returncode == 0
+
+
+def apply(s, restart=False):
+    P("/etc/deep-sleep.conf").write_text(f"check = {s['check']}\nwait = 60\n")
+    (CHARGER / "fast").write_text("Y" if s["fast_charge"] else "N")
+    (CHARGER / "limit").write_text(str(s["limit"]))
+    if s["deep_sleep"] != running(): subprocess.run(["systemctl", "--no-block", "start" if s["deep_sleep"] else "stop", "deep-sleep"], check=True)
+
+
+def main():
+    s = load()
+    match sys.argv[1:]:
+        case ["show"]:
+            read = lambda f: (CHARGER / f).read_text().strip()
+            print(json.dumps({**s, "crashed": CRASHED.exists(), "sleeping": running(), "input_ma": int(read("input_ma"))}))
+        case ["apply"]: apply(s)
+        case ["set", ("deep_sleep" | "fast_charge") as key, ("on" | "off") as value]:
+            if key == "deep_sleep" and value == "on": CRASHED.unlink(missing_ok=True)
+            s[key] = value == "on"; apply(s); KEPT.write_text(json.dumps(s))
+        case ["set", ("limit" | "check") as key, value] if value.isdigit() and int(value) in CHOICES[key]:
+            s[key] = int(value); apply(s); KEPT.write_text(json.dumps(s))
+        case _: sys.exit(__doc__)
+
+
+main()

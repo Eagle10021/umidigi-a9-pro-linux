@@ -1,0 +1,170 @@
+diff --git a/compositor/src/bin/deniald/output_control.rs b/compositor/src/bin/deniald/output_control.rs
+index 7e7f8e1..949042b 100644
+--- a/compositor/src/bin/deniald/output_control.rs
++++ b/compositor/src/bin/deniald/output_control.rs
+@@ -629,6 +629,9 @@ pub(super) type ShellControlReply = Result<(), OutputControlFailure>;
+ pub(super) enum ShellControlCommand {
+     OpenWallpaper,
+     EditLockScreen,
++    /// An X11 app says whether one of its text fields has the caret; X11 has
++    /// no protocol that tells the compositor.
++    TextField(bool),
+ }
+ 
+ #[derive(Debug)]
+@@ -2286,6 +2289,12 @@ fn handle_connection(
+         "shell.lockScreen.edit" => {
+             queue_shell_control(request.id, ShellControlCommand::EditLockScreen, events)
+         }
++        "shell.textField.enter" => {
++            queue_shell_control(request.id, ShellControlCommand::TextField(true), events)
++        }
++        "shell.textField.leave" => {
++            queue_shell_control(request.id, ShellControlCommand::TextField(false), events)
++        }
+         "settings.document.get" => {
+             queue_settings(request.id, SettingsControlCommand::ReadDocument, events)
+         }
+diff --git a/compositor/src/bin/deniald/runtime_state.rs b/compositor/src/bin/deniald/runtime_state.rs
+index 1bbea50..146e3e4 100644
+--- a/compositor/src/bin/deniald/runtime_state.rs
++++ b/compositor/src/bin/deniald/runtime_state.rs
+@@ -286,6 +286,11 @@ impl RuntimeState {
+                         ShellControlCommand::EditLockScreen => {
+                             self.queue_shell_action(wire::ShellAction::LockScreenEditor, None)
+                         }
++                        ShellControlCommand::TextField(active) => {
++                            if let Some(frontend) = self.wayland.as_mut() {
++                                frontend.set_x11_text_field(active);
++                            }
++                        }
+                     }
+                     Ok(())
+                 };
+diff --git a/compositor/src/bin/deniald/wayland_frontend/input.rs b/compositor/src/bin/deniald/wayland_frontend/input.rs
+index 786bcb6..e7cad05 100644
+--- a/compositor/src/bin/deniald/wayland_frontend/input.rs
++++ b/compositor/src/bin/deniald/wayland_frontend/input.rs
+@@ -545,6 +545,7 @@ fn shell_named_key_stroke(
+     // Keys every layout keeps in place.
+     let fixed = match key {
+         "Escape" => Some(1),
++        "Shift" => Some(42),
+         "Alt" => Some(56),
+         "Super" => Some(125),
+         "BackSpace" | "Backspace" => Some(14),
+diff --git a/compositor/src/bin/deniald/wayland_frontend/insets.rs b/compositor/src/bin/deniald/wayland_frontend/insets.rs
+index a4d67b0..edf6050 100644
+--- a/compositor/src/bin/deniald/wayland_frontend/insets.rs
++++ b/compositor/src/bin/deniald/wayland_frontend/insets.rs
+@@ -634,6 +634,9 @@ impl WaylandFrontend {
+         if self.keyboard_insets.resized.as_ref() == Some(&root) {
+             let height = i32::try_from(self.keyboard_insets.height).unwrap_or(i32::MAX);
+             geometry.size.h = geometry.size.h.saturating_sub(height).max(1);
++        } else if top > 0 {
++            // An app that does not manage its insets ends above the home pill.
++            geometry.size.h = (geometry.size.h - MOBILE_HOME_INSET as i32).max(1);
+         }
+         Some(geometry)
+     }
+diff --git a/compositor/src/bin/deniald/wayland_frontend/text_input.rs b/compositor/src/bin/deniald/wayland_frontend/text_input.rs
+index 1ae72cf..51d5aec 100644
+--- a/compositor/src/bin/deniald/wayland_frontend/text_input.rs
++++ b/compositor/src/bin/deniald/wayland_frontend/text_input.rs
+@@ -21,6 +21,7 @@ use smithay::reexports::wayland_server::{
+     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+ };
+ use smithay::utils::Rectangle;
++use smithay::wayland::seat::WaylandFocus;
+ use tracing::debug;
+ 
+ use super::super::flutter_runtime::TextInputSnapshot;
+@@ -561,6 +562,8 @@ struct TextSessionBroker {
+     shell_capture: bool,
+     flutter: Option<FlutterEditor>,
+     legacy_touch_keyboard: bool,
++    /// The focused X11 app reported a text field with the caret.
++    x11_text_field: bool,
+     flutter_panel_authorized: bool,
+     flutter_touch_authorization_deadline: Option<Instant>,
+     activation_serial: u64,
+@@ -583,6 +586,7 @@ impl TextSessionBroker {
+     }
+     fn set_seat_focus(&mut self, focus: SeatFocusKind) {
+         if self.seat_focus != focus {
++            self.x11_text_field = false;
+             self.legacy_touch_keyboard = false;
+         }
+         self.seat_focus = focus;
+@@ -592,6 +596,12 @@ impl TextSessionBroker {
+         self.shell_capture = capture;
+     }
+ 
++    fn set_x11_text_field(&mut self, active: bool) {
++        self.x11_text_field = active && self.seat_focus == SeatFocusKind::Xwayland;
++        self.legacy_touch_keyboard = false;
++        self.activation_serial = self.activation_serial.wrapping_add(1);
++    }
++
+     fn note_client_touch(&mut self, protocol_available: bool) {
+         self.legacy_touch_keyboard = !protocol_available
+             && matches!(
+@@ -846,6 +856,7 @@ impl TextInputManager {
+             return;
+         }
+         self.broker.legacy_touch_keyboard = false;
++        self.broker.x11_text_field = false;
+ 
+         let old_surface = self.focus_surface.take();
+         let left = self.sessions.set_focus(None).left;
+@@ -967,6 +978,15 @@ impl TextInputManager {
+         }
+         match self.broker.seat_focus {
+             SeatFocusKind::Wayland => self.wayland_software_keyboard_state(),
++            SeatFocusKind::Xwayland if self.broker.x11_text_field => SoftwareKeyboardState {
++                active: true,
++                input_panel_visible: true,
++                // Corrections need the text around the caret, which X11 does
++                // not give; this purpose types letters as they are.
++                content_purpose: ContentPurpose::Url as u32,
++                activation_serial: self.keyboard_activation_serial(),
++                ..SoftwareKeyboardState::default()
++            },
+             SeatFocusKind::Xwayland => self.legacy_software_keyboard_state(),
+             SeatFocusKind::None => self.flutter_software_keyboard_state(),
+         }
+@@ -988,6 +1008,7 @@ impl TextInputManager {
+         }
+         self.sessions.dismiss_touch_authorization();
+         self.broker.legacy_touch_keyboard = false;
++        self.broker.x11_text_field = false;
+     }
+ 
+     fn wayland_software_keyboard_state(&self) -> SoftwareKeyboardState {
+@@ -1594,6 +1615,26 @@ impl WaylandFrontend {
+             })
+     }
+ 
++    /// Follows an X11 app's report about its text fields.
++    pub(crate) fn set_x11_text_field(&mut self, active: bool) {
++        // XWayland can pair a window with its surface after the window took the
++        // focus; the focused surface is looked up again.
++        let focus = self
++            .seat
++            .get_keyboard()
++            .and_then(|keyboard| keyboard.current_focus());
++        if let Some(focus) = focus {
++            let display_handle = self.display_handle.clone();
++            self.text_input.set_keyboard_focus(
++                &display_handle,
++                focus.wl_surface().map(|surface| surface.into_owned()),
++                focus.seat_focus_kind(),
++            );
++        }
++        self.text_input.broker.set_x11_text_field(active);
++        self.refresh_keyboard_resize();
++    }
++
+     pub(crate) fn software_keyboard_state(&self) -> SoftwareKeyboardState {
+         let input_method = self.input_method.serves_editor();
+         let mut state = self.text_input.software_keyboard_state();

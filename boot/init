@@ -1,0 +1,92 @@
+#!/bin/busybox sh
+# Test system: shows what the kernel found, opens a shell over USB, restarts by itself. Storage is never mounted or written.
+export PATH=/bin
+/bin/busybox mkdir -p /proc /sys /dev /tmp /run /etc
+/bin/busybox --install -s /bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /config; mount -t devpts pts /dev/pts; mount -t configfs none /config; mount -t debugfs dbg /sys/kernel/debug
+/bin/bootanim >/dev/null 2>&1 & anim=$!     # drawn until Denial takes the screen; it survives the change to the full system
+STAY=${stay:-300}
+grep -q dummy-virt /proc/device-tree/compatible && STAY=10 && dmesg -n 8   # emulator: short, with all text
+say() { echo "a9test: $*" >/dev/kmsg; }   # the kernel shows this on the screen too
+name() { cat "$1" 2>/dev/null; }
+
+clear >/dev/tty0 2>/dev/null
+say "LINUX IS RUNNING: $(uname -r)"
+say "model: $(tr -d '\0' </proc/device-tree/model 2>/dev/null)"
+say "cores: $(grep -c ^processor /proc/cpuinfo)  memory: $(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo) MB"
+
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do   # slow parts of the phone get up to 12 seconds
+    [ -n "$(ls /sys/class/udc 2>/dev/null)" ] && break
+    grep -q dummy-virt /proc/device-tree/compatible && break
+    sleep 1
+done
+g=/config/usb_gadget/a9; udc=$(ls /sys/class/udc 2>/dev/null | head -1)
+if [ -n "$udc" ]; then
+    mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 $g/functions/ncm.usb0 $g/functions/acm.usb0
+    echo 0x1d6b >$g/idVendor; echo 0x0104 >$g/idProduct
+    echo "@NAME@" >$g/strings/0x409/product; echo a9test >$g/strings/0x409/serialnumber
+    echo 02:a9:00:00:00:01 >$g/functions/ncm.usb0/dev_addr; echo 02:a9:00:00:00:02 >$g/functions/ncm.usb0/host_addr
+    ln -s $g/functions/ncm.usb0 $g/functions/acm.usb0 $g/configs/c.1/
+    echo "$udc" >$g/UDC && say "USB: ready at 172.16.42.1"
+    ip addr add 172.16.42.1/24 dev usb0 && ip link set usb0 up
+    printf 'start 172.16.42.2\nend 172.16.42.2\ninterface usb0\noption subnet 255.255.255.0\nlease_file /tmp/leases\n' >/tmp/dhcp; touch /tmp/leases
+    udhcpd /tmp/dhcp; telnetd -l /bin/sh
+    (while :; do [ -c /dev/ttyGS0 ] && setsid sh -c 'exec sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 2; done) & shell=$!
+else
+    say "USB: no controller"
+    dmesg | grep -iE "mtu3|11201000|tphy|t-phy|vusb" | grep -vE "a9test|Dropping|device_unregister|ptrval" | tail -14 | cut -c1-150 | while read -r l; do say "| $l"; done
+fi
+
+sleep 2
+say "power chip: $(ls /sys/class/regulator 2>/dev/null | wc -l) supplies, $(ls /sys/bus/platform/drivers/mt6358-regulator 2>/dev/null | grep -c regulator) driver"
+say "screen: $(for c in /sys/class/drm/card*; do [ -e $c/device/uevent ] && sed -n 's/^DRIVER=//p' $c/device/uevent; done | tr '\n' ' ')"
+say "graphics chip: $([ -e /sys/bus/platform/drivers/panfrost/13040000.gpu ] && echo working || echo no)"
+say "buttons and touch: $(for i in /sys/class/input/input*; do name $i/name; done | tr '\n' ',')"
+say "SD slot: $([ -e /sys/bus/platform/drivers/mtk-msdc/11240000.mmc ] && echo yes || echo no)  disks: $(ls /sys/block | grep -vE '^(loop|ram|zram|nbd)' | tr '\n' ' ')"
+say "waiting for: $(cat /sys/kernel/debug/devices_deferred 2>/dev/null | cut -f1 | tr '\n' ' ')"
+for n in /proc/device-tree/reserved-memory/mblock-*framebuffer*; do [ -e "$n/reg" ] && say "bootloader picture: $(xxd -p "$n/reg" | tr -d '\n')"; done
+# The full system is on the phone's own storage (userdata, with the name a9internal) or on a card with a partition named a9root.
+# The phone's own comes first, except in the recovery image (/prefer-card), which is there for repairs.
+internal() {
+    [ -e /sys/bus/platform/devices/11270000.ufs ] || return
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        d=$(grep -lx PARTNAME=userdata /sys/class/block/sd*/uevent 2>/dev/null | head -1 | cut -d/ -f5)
+        [ -n "$d" ] && break
+        sleep 1
+    done
+    [ -n "$d" ] && [ "$(dd if="/dev/$d" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\0')" = a9internal ] && root=$d   # name in the ext4 header
+}
+card() {
+    for i in 1 2 3 4 5; do
+        root=$(grep -lx PARTNAME=a9root /sys/class/block/mmcblk*p*/uevent /sys/class/block/vd*/uevent 2>/dev/null | head -1 | cut -d/ -f5)
+        [ -n "$root" ] || [ ! -e /sys/class/mmc_host/mmc1 ] && break
+        sleep 1
+    done
+}
+root=
+if [ -e /prefer-card ]; then card; [ -n "$root" ] || internal; else internal; [ -n "$root" ] || card; fi
+# Only the partition Linux runs from may be changed; the kernel has a lock of its own as well
+for d in /sys/class/block/sd*[0-9]; do [ -e "$d" ] && [ "${d##*/}" != "$root" ] && blockdev --setro "/dev/${d##*/}"; done
+if [ -n "$root" ] && mkdir -p /new && mount -t ext4 -o noatime "/dev/$root" /new; then
+    if [ -x /new/sbin/init ] || [ -L /new/sbin/init ]; then
+        say "starting the system on $root"
+        kill $shell 2>/dev/null       # the serial shell loop would outlive this system
+        killall telnetd udhcpd 2>/dev/null
+        umount /config /sys/kernel/debug /dev/pts 2>/dev/null
+        for m in proc sys dev; do mount --move /$m /new/$m; done
+        exec switch_root /new /sbin/init
+    fi
+    umount /new
+fi
+
+kill $anim 2>/dev/null; sleep 1; dmesg -n 8     # no full system: show the text again
+say ""
+say "Android starts again in $((STAY / 60)) minutes. To keep this running: touch /tmp/stay"
+left=$STAY
+while [ $left -gt 0 ]; do
+    sleep 5; left=$((left - 5))
+    [ -e /tmp/stay ] && left=$STAY
+done
+say "restarting"; sleep 2; echo b >/proc/sysrq-trigger; reboot -f
+sleep 60

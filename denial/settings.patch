@@ -1,0 +1,759 @@
+diff --git a/apps/settings/src/catalog.rs b/apps/settings/src/catalog.rs
+index dc4aac5..e48d842 100644
+--- a/apps/settings/src/catalog.rs
++++ b/apps/settings/src/catalog.rs
+@@ -39,6 +39,8 @@ pub enum Content {
+     Bluetooth,
+     /// The battery, through UPower.
+     Battery,
++    /// The phone's cable, through phone-usb. Listed only where that is.
++    Usb,
+     /// The device's own lights, through Denial. Listed only where there
+     /// are some.
+     Lights,
+@@ -728,6 +730,13 @@ pub static GROUPS: &[Group] = &[
+                 summary: "Level, health",
+                 content: Content::Battery,
+             },
++            Page {
++                id: "usb",
++                title: "USB",
++                icon: Icon::Device,
++                summary: "Menu, sharing, remembered devices",
++                content: Content::Usb,
++            },
+             Page {
+                 id: "lights",
+                 title: "Lights",
+@@ -1498,6 +1507,7 @@ pub fn shown(page: &Page) -> bool {
+         Content::Monitor(_) => MONITOR.load(Ordering::Relaxed),
+         Content::Plugins => crate::plugins::available(),
+         Content::Lights => LIGHTS.load(Ordering::Relaxed),
++        Content::Usb => crate::phone_usb::present(),
+         Content::Developer => DEVELOPER.load(Ordering::Relaxed),
+         _ => true,
+     }
+@@ -1655,6 +1665,7 @@ pub fn items() -> impl Iterator<Item = (&'static Page, &'static Section, &'stati
+             | Content::Location
+             | Content::Bluetooth
+             | Content::Battery
++            | Content::Usb
+             | Content::Lights
+             | Content::Color
+             | Content::Input
+diff --git a/apps/settings/src/main.rs b/apps/settings/src/main.rs
+index 48813ce..985a739 100644
+--- a/apps/settings/src/main.rs
++++ b/apps/settings/src/main.rs
+@@ -22,6 +22,8 @@ mod location;
+ mod lock;
+ mod mobile;
+ mod name;
++mod phone_power;
++mod phone_usb;
+ mod plugins;
+ mod presence;
+ mod props;
+diff --git a/apps/settings/src/phone_power.rs b/apps/settings/src/phone_power.rs
+new file mode 100644
+index 0000000..359e8d6
+--- /dev/null
++++ b/apps/settings/src/phone_power.rs
+@@ -0,0 +1,62 @@
++//! Deep sleep, fast charging and the charge limit of this phone. Its own
++//! helper `phone-power` keeps and applies them; it is missing elsewhere, and
++//! then the Battery page has none of this.
++
++use std::path::Path;
++use std::process::Command;
++
++const HELPER: &str = "/usr/local/sbin/phone-power";
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct PhonePower {
++    pub deep_sleep: bool,
++    /// Deep sleep went off by itself after the phone crashed in one.
++    pub crashed: bool,
++    /// Minutes between two looks for messages in deep sleep, 0 for none.
++    pub check: u64,
++    pub fast_charge: bool,
++    /// Percent, 0 for none.
++    pub limit: u64,
++    /// What it takes from the cable at most right now.
++    pub input_ma: u64,
++}
++
++fn run(arguments: &[&str]) -> Result<String, String> {
++    let output = Command::new("sudo")
++        .args(["-n", HELPER])
++        .args(arguments)
++        .output()
++        .map_err(|error| error.to_string())?;
++    if output.status.success() {
++        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
++    } else {
++        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
++    }
++}
++
++/// Reads them. Blocks for a moment.
++pub fn read() -> Option<PhonePower> {
++    if !Path::new(HELPER).exists() {
++        return None;
++    }
++    let text = run(&["show"])
++        .inspect_err(|error| eprintln!("settings: phone-power: {error}"))
++        .ok()?;
++    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
++    let flag = |key: &str| value[key].as_bool().unwrap_or(false);
++    let number = |key: &str| value[key].as_u64().unwrap_or(0);
++    let crashed = flag("crashed");
++    Some(PhonePower {
++        deep_sleep: flag("deep_sleep") && !crashed,
++        crashed,
++        check: number("check"),
++        fast_charge: flag("fast_charge"),
++        limit: number("limit"),
++        input_ma: number("input_ma"),
++    })
++}
++
++/// Changes one and reads them all again. Blocks for a moment.
++pub fn set(key: &str, value: &str) -> Result<Option<PhonePower>, String> {
++    run(&["set", key, value]).map(|_| read())
++}
+diff --git a/apps/settings/src/phone_usb.rs b/apps/settings/src/phone_usb.rs
+new file mode 100644
+index 0000000..a1695a3
+--- /dev/null
++++ b/apps/settings/src/phone_usb.rs
+@@ -0,0 +1,103 @@
++//! What is on the phone's cable and how it is used. The service `phone-usb`
++//! decides and remembers; it is missing elsewhere, and then the USB page is
++//! not listed.
++
++use std::io::{BufRead, BufReader, Write};
++use std::os::unix::net::UnixStream;
++use std::path::Path;
++use std::time::Duration;
++
++use serde_json::Value;
++
++const HELPER: &str = "/usr/local/sbin/phone-usb";
++const STATE: &str = "/run/phone-usb/state.json";
++const SOCKET: &str = "/run/phone-usb/sock";
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Device {
++    pub id: String,
++    pub name: String,
++    pub phone: bool,
++    pub mode: String,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct PhoneUsb {
++    pub menu: bool,
++    pub tailscale: bool,
++    /// Percent at which this phone stops charging another one.
++    pub stop_at: u64,
++    pub connected: Option<Device>,
++    pub remembered: Vec<Device>,
++}
++
++pub fn present() -> bool {
++    Path::new(HELPER).exists()
++}
++
++fn device(value: &Value) -> Device {
++    let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
++    Device {
++        id: text("id"),
++        name: text("name"),
++        phone: value["kind"] == "phone",
++        mode: text("mode"),
++    }
++}
++
++fn parse(text: &str) -> Option<PhoneUsb> {
++    let value: Value = serde_json::from_str(text).ok()?;
++    let settings = &value["settings"];
++    Some(PhoneUsb {
++        menu: settings["menu"].as_bool().unwrap_or(true),
++        tailscale: settings["tailscale"].as_bool().unwrap_or(false),
++        stop_at: settings["stop_at"].as_u64().unwrap_or(20),
++        connected: value["connected"]
++            .is_object()
++            .then(|| device(&value["connected"])),
++        remembered: value["remembered"]
++            .as_array()
++            .map(|all| all.iter().map(device).collect())
++            .unwrap_or_default(),
++    })
++}
++
++/// None while the service does not run.
++pub fn read() -> Option<PhoneUsb> {
++    parse(&std::fs::read_to_string(STATE).ok()?)
++}
++
++/// Passes an order on and reads everything again. Blocks for a moment.
++pub fn order(words: &[&str]) -> Result<PhoneUsb, String> {
++    let ask = || -> std::io::Result<String> {
++        let mut socket = UnixStream::connect(SOCKET)?;
++        socket.set_read_timeout(Some(Duration::from_secs(25)))?;
++        socket.write_all(format!("{}\n", serde_json::json!(words)).as_bytes())?;
++        let mut line = String::new();
++        BufReader::new(socket).read_line(&mut line)?;
++        Ok(line)
++    };
++    let line = ask().map_err(|error| error.to_string())?;
++    parse(&line).ok_or_else(|| "no answer".to_owned())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn reads_the_state() {
++        let state = parse(
++            r#"{"connected": {"kind": "phone", "name": "Pixel", "id": "18d1:a", "mode": "share"},
++                "open": 1, "error": "", "settings": {"menu": false, "tailscale": true, "stop_at": 30},
++                "remembered": [{"id": "computer", "name": "Computer", "kind": "computer", "mode": "files"}]}"#,
++        )
++        .unwrap();
++        assert!(!state.menu && state.tailscale && state.stop_at == 30);
++        assert!(state.connected.as_ref().is_some_and(|one| one.phone && one.mode == "share"));
++        assert_eq!(state.remembered[0].id, "computer");
++        assert!(!state.remembered[0].phone);
++        assert!(parse(r#"{"connected": null}"#).unwrap().connected.is_none());
++        assert!(parse("rubbish").is_none());
++    }
++}
+diff --git a/apps/settings/src/settings.rs b/apps/settings/src/settings.rs
+index a81f00b..eac8148 100644
+--- a/apps/settings/src/settings.rs
++++ b/apps/settings/src/settings.rs
+@@ -34,6 +34,8 @@ mod phone;
+ mod plugin_options;
+ mod plugins;
+ mod position;
++mod phone_power;
++mod phone_usb;
+ mod power;
+ mod profile;
+ mod shortcuts;
+@@ -668,6 +670,9 @@ struct Power {
+     changing_limits: HashSet<zbus::zvariant::OwnedObjectPath>,
+     /// Whether UPower has been read, or found missing, once.
+     read: bool,
++    /// Deep sleep and charging of this phone; None where its helper is not.
++    phone: Option<crate::phone_power::PhonePower>,
++    changing_phone: bool,
+ }
+ 
+ /// The mobile network as Settings knows it.
+@@ -808,6 +813,10 @@ pub struct Settings {
+     mobile: Mobile,
+     location: Location,
+     power: Power,
++    /// The phone's cable; None while its service does not run.
++    usb: Option<crate::phone_usb::PhoneUsb>,
++    changing_usb: bool,
++    _usb: Task<()>,
+     /// The device's own lights, read once: they are part of it.
+     lights: Vec<crate::lights::Light>,
+     /// Installed on-screen keyboard prediction dictionaries.
+@@ -1115,6 +1124,9 @@ impl Settings {
+             location: Location::default(),
+             _location: cx.spawn(async move |this, cx| Self::follow_location(this, cx).await),
+             power: Power::default(),
++            usb: None,
++            changing_usb: false,
++            _usb: cx.spawn(async move |this, cx| Self::follow_phone_usb(this, cx).await),
+             lights: {
+                 let lights = crate::lights::lights();
+                 catalog::set_lights(!lights.is_empty());
+@@ -1314,6 +1326,9 @@ impl Settings {
+             let _ = sleeps.update(cx, |_, cx| cx.notify());
+         })
+         .detach();
++        let phone = this.clone();
++        cx.spawn(async move |cx| Self::follow_phone_power(phone, cx).await)
++            .detach();
+         let (updates, received) = async_channel::unbounded();
+         let _follow = cx.background_spawn(battery::follow(updates));
+         while let Ok(state) = received.recv().await {
+@@ -1822,6 +1837,7 @@ impl Settings {
+                 Content::Location => self.location_page(layer, cx),
+                 Content::Bluetooth => self.bluetooth_page(layer, cx),
+                 Content::Battery => self.battery_page(layer, cx),
++                Content::Usb => self.usb_page(layer, cx),
+                 Content::Lights => self.lights_page(layer, cx),
+                 Content::Color => self.color_page(layer, cx),
+                 Content::Display => self.display_page(layer, cx),
+diff --git a/apps/settings/src/settings/home.rs b/apps/settings/src/settings/home.rs
+index 70f5d46..e06194b 100644
+--- a/apps/settings/src/settings/home.rs
++++ b/apps/settings/src/settings/home.rs
+@@ -59,6 +59,7 @@ impl Settings {
+                         | Content::Apps(_)
+                         | Content::AboutDenial
+                         | Content::Lights
++                        | Content::Usb
+                         | Content::Color
+                         | Content::Display
+                         | Content::OutputConfiguration
+diff --git a/apps/settings/src/settings/phone_power.rs b/apps/settings/src/settings/phone_power.rs
+new file mode 100644
+index 0000000..909d6f0
+--- /dev/null
++++ b/apps/settings/src/settings/phone_power.rs
+@@ -0,0 +1,200 @@
++//! The Battery page's cards for what this phone's own driver and sleep
++//! service do: deep sleep, fast charging, and the charge limit.
++
++use std::rc::Rc;
++use std::time::Duration;
++
++use gpui::{AsyncApp, Context, Div, SharedString, WeakEntity, prelude::*, px};
++
++use super::parts::ROW_PAD;
++use super::{Layer, Settings};
++use crate::phone_power;
++
++const CHECKS: [u64; 4] = [15, 30, 60, 0];
++const CHECK_NAMES: [&str; 4] = ["15 min", "30 min", "1 hour", "Never"];
++const LIMITS: [u64; 3] = [0, 80, 60];
++const LIMIT_NAMES: [&str; 3] = ["Off", "80%", "60%"];
++/// More than a computer's port gives.
++const SLOW_MA: u64 = 500;
++
++impl Settings {
++    /// Reads them at start, and again every few seconds while the Battery
++    /// page is open.
++    pub(super) async fn follow_phone_power(this: WeakEntity<Self>, cx: &mut AsyncApp) {
++        let mut first = true;
++        loop {
++            let Ok(shown) = this.update(cx, |view, _| view.screen.is_page("battery")) else {
++                return;
++            };
++            if first || shown {
++                first = false;
++                let read = cx.background_spawn(async { phone_power::read() }).await;
++                if read.is_none() {
++                    return;
++                }
++                let taken = this.update(cx, |view, cx| {
++                    if !view.power.changing_phone && view.power.phone != read {
++                        view.power.phone = read;
++                        cx.notify();
++                    }
++                });
++                if taken.is_err() {
++                    return;
++                }
++            }
++            cx.background_executor().timer(Duration::from_secs(3)).await;
++        }
++    }
++
++    pub(super) fn phone_power_cards(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
++        let Some(phone) = &self.power.phone else {
++            return Vec::new();
++        };
++        let live = layer.live() && !self.power.changing_phone;
++        let plugged = self.power.state.as_ref().is_some_and(|state| state.plugged);
++
++        let deep = phone.deep_sleep;
++        let detail = if phone.crashed {
++            "It went off by itself because the phone crashed during a sleep. Switch it on to try again."
++        } else {
++            "Saves battery while the screen is dark and the phone is unplugged. Wi-Fi and Bluetooth are off meanwhile, so messages come late."
++        };
++        let row = self
++            .row(
++                "deep-sleep",
++                None,
++                "While the screen is dark",
++                Some(detail.into()),
++                (false, !deep),
++            )
++            .child(self.toggle(deep));
++        let mut sleep = self.labelled("Deep sleep").child(self.live(
++            row,
++            live,
++            cx,
++            move |this, _, cx| this.set_phone_power("deep_sleep", on_off(!deep), cx),
++        ));
++        if deep {
++            let picked = CHECKS.iter().position(|&check| check == phone.check);
++            sleep = sleep
++                .child(self.separator(ROW_PAD))
++                .child(self.phone_power_line("Look for messages every"))
++                .child(self.phone_power_choice(&CHECK_NAMES, &CHECKS, picked, "check", live, cx));
++        }
++
++        let fast = phone.fast_charge;
++        let detail: SharedString = if plugged && phone.input_ma > SLOW_MA {
++            format!(
++                "Taking up to {} A from the charger.",
++                phone.input_ma as f64 / 1000.0
++            )
++            .into()
++        } else {
++            "Up to 2 A from a wall charger instead of 0.5 A. A computer always gives 0.5 A. Slows down when the battery gets warm.".into()
++        };
++        let row = self
++            .row(
++                "fast-charge",
++                None,
++                "With a wall charger",
++                Some(detail),
++                (false, true),
++            )
++            .child(self.toggle(fast));
++        let charging = self.labelled("Fast charging").child(self.live(
++            row,
++            live,
++            cx,
++            move |this, _, cx| this.set_phone_power("fast_charge", on_off(!fast), cx),
++        ));
++
++        let picked = LIMITS.iter().position(|&limit| limit == phone.limit);
++        let limit = self
++            .labelled("Charge limit")
++            .child(self.phone_power_line(
++                "Stops charging early, which is easier on the battery. The phone keeps running from the cable.",
++            ))
++            .child(self.phone_power_choice(&LIMIT_NAMES, &LIMITS, picked, "limit", live, cx));
++        vec![sleep, charging, limit]
++    }
++
++    /// A line of text above a choice.
++    pub(super) fn phone_power_line(&self, text: &'static str) -> Div {
++        gpui::div()
++            .px(px(ROW_PAD))
++            .pt(px(6.))
++            .pb(px(8.))
++            .text_size(px(13.))
++            .text_color(denial_look_gpui::solid(self.look.palette.secondary))
++            .child(denial_look_gpui::say(text))
++    }
++
++    fn phone_power_choice(
++        &self,
++        names: &'static [&'static str],
++        values: &'static [u64],
++        picked: Option<usize>,
++        key: &'static str,
++        live: bool,
++        cx: &mut Context<Self>,
++    ) -> Div {
++        gpui::div().px(px(ROW_PAD)).pb(px(14.)).child(self.segmented(
++            names,
++            picked.unwrap_or(names.len()),
++            live,
++            cx,
++            Rc::new(move |this: &mut Self, ix, _, cx| {
++                this.set_phone_power(key, values[ix].to_string(), cx)
++            }),
++        ))
++    }
++
++    fn set_phone_power(&mut self, key: &'static str, value: String, cx: &mut Context<Self>) {
++        if self.power.changing_phone {
++            return;
++        }
++        self.power.changing_phone = true;
++        // Shown at once; what the helper says afterwards counts.
++        if let Some(phone) = &mut self.power.phone {
++            match key {
++                "deep_sleep" => {
++                    phone.deep_sleep = value == "on";
++                    phone.crashed = false;
++                }
++                "fast_charge" => phone.fast_charge = value == "on",
++                "limit" => phone.limit = value.parse().unwrap_or(0),
++                "check" => phone.check = value.parse().unwrap_or(0),
++                _ => {}
++            }
++        }
++        cx.notify();
++        cx.spawn(async move |this, cx| {
++            let result = cx
++                .background_spawn(async move {
++                    let result = phone_power::set(key, &value);
++                    let read = match &result {
++                        Ok(read) => read.clone(),
++                        Err(_) => phone_power::read(),
++                    };
++                    (result.err(), read)
++                })
++                .await;
++            let _ = this.update(cx, |view, cx| {
++                view.power.changing_phone = false;
++                if result.1.is_some() {
++                    view.power.phone = result.1;
++                }
++                if let Some(error) = result.0 {
++                    eprintln!("settings: phone-power {key}: {error}");
++                    view.note("Could not change the battery setting", cx);
++                }
++                cx.notify();
++            });
++        })
++        .detach();
++    }
++}
++
++fn on_off(on: bool) -> String {
++    if on { "on" } else { "off" }.to_owned()
++}
+diff --git a/apps/settings/src/settings/phone_usb.rs b/apps/settings/src/settings/phone_usb.rs
+new file mode 100644
+index 0000000..dd9ce8f
+--- /dev/null
++++ b/apps/settings/src/settings/phone_usb.rs
+@@ -0,0 +1,216 @@
++//! The USB page: when the cable's menu shows, what sharing the internet
++//! includes, when to stop charging others, and the devices remembered.
++
++use std::rc::Rc;
++use std::time::Duration;
++
++use denial_look_gpui::{Icon, icon, solid};
++use gpui::{AsyncApp, Context, Div, SharedString, WeakEntity, prelude::*, px};
++
++use super::parts::ROW_PAD;
++use super::{Layer, Settings};
++use crate::phone_usb::{self, Device};
++
++const STOPS: [u64; 4] = [10, 20, 30, 50];
++const STOP_NAMES: [&str; 4] = ["10%", "20%", "30%", "50%"];
++
++fn used_for(device: &Device) -> &'static str {
++    match (device.mode.as_str(), device.phone) {
++        ("files", true) => "Open its files",
++        ("files", false) => "Show my files",
++        ("internet", _) => "Use its internet",
++        ("share", _) => "Share my internet",
++        _ => "Power only",
++    }
++}
++
++fn named(device: &Device) -> SharedString {
++    match (device.name.is_empty(), device.phone) {
++        (false, _) => device.name.clone().into(),
++        (true, true) => "Phone".into(),
++        (true, false) if device.id == "computer" => "Computer".into(),
++        (true, false) => "Connected device".into(),
++    }
++}
++
++fn glyph(device: &Device) -> Icon {
++    if device.phone { Icon::Device } else { Icon::Computer }
++}
++
++impl Settings {
++    /// Reads it every two seconds while the USB page is open.
++    pub(super) async fn follow_phone_usb(this: WeakEntity<Self>, cx: &mut AsyncApp) {
++        if !phone_usb::present() {
++            return;
++        }
++        loop {
++            let Ok(shown) = this.update(cx, |view, _| view.screen.is_page("usb")) else {
++                return;
++            };
++            if shown {
++                let read = cx.background_spawn(async { phone_usb::read() }).await;
++                let taken = this.update(cx, |view, cx| {
++                    if !view.changing_usb && view.usb != read {
++                        view.usb = read;
++                        cx.notify();
++                    }
++                });
++                if taken.is_err() {
++                    return;
++                }
++            }
++            let wait = if shown { 2000 } else { 400 };
++            cx.background_executor()
++                .timer(Duration::from_millis(wait))
++                .await;
++        }
++    }
++
++    pub(super) fn usb_page(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
++        let Some(usb) = &self.usb else {
++            return Vec::new();
++        };
++        let live = layer.live() && !self.changing_usb;
++        let mut parts = Vec::new();
++
++        if let Some(device) = &usb.connected {
++            let row = self
++                .row(
++                    "usb-now",
++                    Some(glyph(device)),
++                    named(device),
++                    Some(used_for(device).into()),
++                    (false, true),
++                )
++                .child(self.chevron());
++            parts.push(self.labelled("Connected now").child(self.live(
++                row,
++                live,
++                cx,
++                |this, _, cx| this.order_usb(vec!["menu".into()], cx),
++            )));
++        }
++
++        let menu = usb.menu;
++        let row = self
++            .row(
++                "usb-menu",
++                None,
++                "Show the menu",
++                Some("Without it, a new phone only gets or gives power.".into()),
++                (false, true),
++            )
++            .child(self.toggle(menu));
++        parts.push(self.labelled("When something is plugged in").child(self.live(
++            row,
++            live,
++            cx,
++            move |this, _, cx| this.set_usb("menu", on_off(!menu), cx),
++        )));
++
++        let tailscale = usb.tailscale;
++        let row = self
++            .row(
++                "usb-tailscale",
++                None,
++                "Include Tailscale",
++                Some("Lets a device on the cable reach your own servers as this phone. The menu can change it for one device.".into()),
++                (false, true),
++            )
++            .child(self.toggle(tailscale));
++        parts.push(self.labelled("Sharing internet").child(self.live(
++            row,
++            live,
++            cx,
++            move |this, _, cx| this.set_usb("tailscale", on_off(!tailscale), cx),
++        )));
++
++        let picked = STOPS.iter().position(|&stop| stop == usb.stop_at);
++        parts.push(
++            self.labelled("Charging other phones")
++                .child(self.phone_power_line("Stops when this phone is down to"))
++                .child(gpui::div().px(px(ROW_PAD)).pb(px(14.)).child(self.segmented(
++                    &STOP_NAMES,
++                    picked.unwrap_or(STOPS.len()),
++                    live,
++                    cx,
++                    Rc::new(|this: &mut Self, ix, _, cx| {
++                        this.set_usb("stop_at", STOPS[ix].to_string(), cx)
++                    }),
++                ))),
++        );
++
++        if !usb.remembered.is_empty() {
++            let count = usb.remembered.len();
++            let mut island = self
++                .labelled("Remembered")
++                .child(self.phone_power_line("Tap one to forget it. The menu then asks again."));
++            for (ix, device) in usb.remembered.iter().enumerate() {
++                let row = self
++                    .row(
++                        ("usb-kept", ix),
++                        Some(glyph(device)),
++                        named(device),
++                        Some(used_for(device).into()),
++                        (false, ix + 1 == count),
++                    )
++                    .child(icon(
++                        Icon::Delete,
++                        px(20.),
++                        solid(self.look.palette.secondary),
++                    ));
++                let id = device.id.clone();
++                island = island.child(self.live(row, live, cx, move |this, _, cx| {
++                    this.order_usb(vec!["forget".into(), id.clone()], cx)
++                }));
++            }
++            parts.push(island);
++        }
++        parts
++    }
++
++    fn set_usb(&mut self, key: &'static str, value: String, cx: &mut Context<Self>) {
++        // Shown at once; what the service says afterwards counts.
++        if let Some(usb) = &mut self.usb {
++            match key {
++                "menu" => usb.menu = value == "on",
++                "tailscale" => usb.tailscale = value == "on",
++                "stop_at" => usb.stop_at = value.parse().unwrap_or(usb.stop_at),
++                _ => {}
++            }
++        }
++        self.order_usb(vec!["set".into(), key.into(), value], cx);
++    }
++
++    fn order_usb(&mut self, words: Vec<String>, cx: &mut Context<Self>) {
++        if self.changing_usb {
++            return;
++        }
++        self.changing_usb = true;
++        cx.notify();
++        cx.spawn(async move |this, cx| {
++            let (result, read) = cx
++                .background_spawn(async move {
++                    let words: Vec<&str> = words.iter().map(String::as_str).collect();
++                    let result = phone_usb::order(&words);
++                    let read = result.clone().ok().or_else(phone_usb::read);
++                    (result, read)
++                })
++                .await;
++            let _ = this.update(cx, |view, cx| {
++                view.changing_usb = false;
++                view.usb = read;
++                if let Err(error) = result {
++                    eprintln!("settings: phone-usb: {error}");
++                    view.note("Could not change the USB setting", cx);
++                }
++                cx.notify();
++            });
++        })
++        .detach();
++    }
++}
++
++fn on_off(on: bool) -> String {
++    if on { "on" } else { "off" }.to_owned()
++}
+diff --git a/apps/settings/src/settings/power.rs b/apps/settings/src/settings/power.rs
+index ce86ec3..139f092 100644
+--- a/apps/settings/src/settings/power.rs
++++ b/apps/settings/src/settings/power.rs
+@@ -95,6 +95,7 @@ impl Settings {
+             );
+         }
+         parts.extend(self.charging_link(true, layer, cx));
++        parts.extend(self.phone_power_cards(layer, cx));
+         parts
+     }
+ 
+@@ -643,6 +644,11 @@ fn doing(battery: &Battery, plugged: bool) -> String {
+         (Charge::Charging, None) => tr("Charging").to_owned(),
+         (Charge::Full, _) if plugged => tr("Fully charged").to_owned(),
+         (Charge::Held, _) => tr("Plugged in, not charging").to_owned(),
++        // Held at the charge limit: next to nothing flows, and how long that
++        // would last means nothing.
++        (_, Some(_)) if plugged && battery.power < 0.5 => {
++            tr("Plugged in, not charging").to_owned()
++        }
+         (_, Some(until)) => fill("About {time} left", &[("time", &lasting(until))]),
+         (_, None) if plugged => tr("Plugged in").to_owned(),
+         (_, None) => tr("On battery").to_owned(),

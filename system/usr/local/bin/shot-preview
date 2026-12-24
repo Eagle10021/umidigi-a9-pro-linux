@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+"""Shows each new screenshot as a notification with its picture: tap to open, or use its Edit and Delete buttons.
+
+Denial's phone mode does not draw windows of other programs above the apps, so a thumbnail in the corner is not possible here."""
+import os, sys
+from gi.repository import Gio, GLib
+FOLDER = os.path.expanduser("~/Pictures/Screenshots")
+NAME, PATH = "org.freedesktop.Notifications", "/org/freedesktop/Notifications"
+bus, shown, last = Gio.bus_get_sync(Gio.BusType.SESSION), {}, None
+
+
+def changed(_, file, other, event):
+    global last
+    kind = Gio.FileMonitorEvent
+    made = other if event == kind.RENAMED else file if event in (kind.CHANGES_DONE_HINT, kind.MOVED_IN) else None
+    path = made.get_path() if made else ""
+    if not path.endswith(".png") or path == last or not os.path.exists(path): return
+    last = path
+    uri = GLib.filename_to_uri(path, None)
+    data = GLib.Variant("(susssasa{sv}i)", ("Screenshots", 0, uri, "Screenshot saved", "Tap to open it. It is on the clipboard too.",
+                                          ["default", "Open", "edit", "Edit", "delete", "Delete"], {"image-path": GLib.Variant("s", uri)}, 8000))
+    bus.call(NAME, PATH, NAME, "Notify", data, None, 0, -1, None, lambda b, r: shown.__setitem__(b.call_finish(r).unpack()[0], path))
+
+
+def pressed(_, sender, path, name, signal, values):
+    number, action = values.unpack()
+    file = shown.pop(number, None)
+    if not file: return
+    if action == "delete":
+        try: Gio.File.new_for_path(file).trash(None)
+        except GLib.Error as e: print(e, file=sys.stderr)
+    else:
+        Gio.AppInfo.get_default_for_type("image/png", False).launch([Gio.File.new_for_path(file)], None)
+    bus.call(NAME, PATH, NAME, "CloseNotification", GLib.Variant("(u)", (number,)), None, 0, -1, None, None)
+
+
+os.makedirs(FOLDER, exist_ok=True)
+monitor = Gio.File.new_for_path(FOLDER).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None); monitor.connect("changed", changed)
+bus.signal_subscribe(NAME, NAME, "ActionInvoked", PATH, None, 0, pressed)
+GLib.MainLoop().run()

@@ -1,0 +1,15 @@
+[Unit]
+Description=Wi-Fi and Bluetooth
+After=start-sensors.service systemd-modules-load.service
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/start-wireless
+# Radio off before a restart; the driver hangs the shutdown otherwise
+ExecStop=/bin/sh -c "echo 0 > /dev/wmtWifi"
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

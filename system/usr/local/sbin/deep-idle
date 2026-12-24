@@ -1,0 +1,12 @@
+#!/bin/bash
+# Loads the core power-down module. If the phone crashed within a minute of the last try, it is left out.
+mark=/var/lib/a9-deep-idle.trying
+if [ -e "$mark" ]; then echo "last try did not finish; not loading (delete $mark to try again)"; exit 0; fi
+[ -d /sys/module/a9_idle ] && exit 0
+touch "$mark"; sync
+insmod /usr/local/lib/a9/a9-idle.ko start_enabled=1 || { rm -f "$mark"; exit 1; }
+# A normal restart within that minute is not a crash
+trap 'rm -f "$mark"; sync; exit 0' TERM INT
+sleep 60 & wait $!
+rm -f "$mark"; sync
+echo "cores power down when idle"

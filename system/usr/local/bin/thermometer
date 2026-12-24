@@ -1,0 +1,104 @@
+#!/usr/bin/python3
+"""Takes a temperature with the infrared sensor on the back. Without options it opens the Thermometer app and measures.
+
+The chip setup, formula, and constants are those of the phone's own Android app. "--read" prints the surface and
+sensor temperature and the body temperature a forehead that warm would mean, or "-"; "--stream" repeats that until its reader goes away."""
+import ctypes, fcntl, json, os, sys, time
+SETUP = bytes.fromhex("0107 0233 0383 0480 0580 0650 0707 0903 1107 127f 1302 1400 1500 1600 c086 c12f c240 c411 c377 0a00 0b80 0c00")
+# Factory calibration of this phone, read from its product information by start-thermometer
+try:
+    with open("/run/thermometer.json") as kept:
+        own = json.load(kept)
+except OSError:
+    raise SystemExit("no thermometer calibration: start-thermometer has not run")
+NTC, MEMS, OFFSET, GAIN = own["ntc"], own["mems"], own["offset"], own["gain"]
+AFE = -30114
+
+
+class Message(ctypes.Structure):
+    _fields_ = [("addr", ctypes.c_uint16), ("flags", ctypes.c_uint16), ("len", ctypes.c_uint16), ("buf", ctypes.c_void_p)]
+
+
+class Transfer(ctypes.Structure):
+    _fields_ = [("msgs", ctypes.POINTER(Message)), ("count", ctypes.c_uint32)]
+
+
+def talk(fd, out, read=0):
+    data = ctypes.create_string_buffer(out, len(out))
+    answer = ctypes.create_string_buffer(max(read, 1))
+    parts = [Message(0x44, 0, len(out), ctypes.addressof(data))] + ([Message(0x44, 1, read, ctypes.addressof(answer))] if read else [])
+    fcntl.ioctl(fd, 0x0707, Transfer((Message * len(parts))(*parts), len(parts)))
+    return answer.raw[:read]
+
+
+def channel(fd, first):
+    """24 bits, lowest first, read one register at a time as Android does."""
+    return int.from_bytes(b"".join(talk(fd, bytes([first + i]), 1) for i in range(3)), "little", signed=True)
+
+
+def start():
+    fd = os.open("/dev/i2c-1", os.O_RDWR)
+    if talk(fd, b"\x00", 1) != b"\x22":
+        raise SystemExit("thermometer chip not found")
+    for i in range(0, len(SETUP), 2):
+        talk(fd, SETUP[i:i + 2])
+    time.sleep(0.1)
+    for write in (b"\xc2\x00", b"\x13\x42", b"\x09\x02"):
+        talk(fd, write)
+    time.sleep(0.4)
+    return fd
+
+
+def measure(fd, count=32):
+    ntc, mems = [], []
+    for _ in range(count):
+        ntc.append((channel(fd, 0xA3) + AFE / 4) * 43)
+        mems.append((channel(fd, 0xA0) + AFE) * 43)
+        time.sleep(0.02)
+    middle = lambda x: sum(sorted(x)[count // 4:-(count // 4)]) / (len(x) - 2 * (count // 4))
+    if "--raw" in sys.argv:
+        print("raw", middle(ntc), middle(mems))
+    sensor = middle(ntc) / 100 * -600 / 10000 + 2500 + 600 * NTC / 100 / 10000
+    beam = (middle(mems) - MEMS) * 100 / -3000
+    share = 0.35 if 1500 < sensor < 2500 else 0.4 if 1000 < sensor <= 1500 else 0.42 if 500 < sensor <= 1000 else 0.43
+    result = sensor - (sensor - 2500) * share
+    if abs(beam) >= 20:
+        edge = -44.391 * GAIN**3 + 405.3 * GAIN**2 - 1271.8 * GAIN + 1610.4
+        shift = OFFSET if beam > edge / 7 else -OFFSET if beam < -edge / 7 else 0
+        result += beam * GAIN + shift
+    return result / 100, sensor / 100
+
+
+def body(surface, sensor):
+    """Body temperature from a forehead's, as in the Android app; None for anything cooler than skin."""
+    room = min(sensor, 30)
+    slope = (0.186, 0.148) if room <= 25 else (0.086, 0.1)
+    low, high = 32.66 + slope[0] * (room - 25), 34.84 + slope[1] * (room - 25)
+    if surface < low:
+        value = (0.55166 + 0.02153 * room) * (surface - low) + 36.3
+    elif surface > high:
+        value = (0.82932 + 0.00236 * room) * (surface - high) + 36.8
+    else:
+        value = 0.5 / (high - low) * (surface - low) + 36.3
+    if surface < low or not 32 < value <= 43:
+        return None
+    return -0.0153 * value**2 + 1.3275 * value + 8.19 if value <= 36.2 else 0.043 * value**2 - 2.8379 * value + 82.563
+
+
+def line(fd, count=32):
+    surface, sensor = measure(fd, count)
+    person = body(surface, sensor)
+    return f"{surface:.2f} {sensor:.2f} {f'{person:.1f}' if person else '-'}"
+
+
+if "--read" in sys.argv:
+    print(line(start()))
+elif "--stream" in sys.argv:
+    chip = start()
+    try:
+        while True:
+            print(line(chip, 16), flush=True)
+    except (BrokenPipeError, KeyboardInterrupt):
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+else:
+    os.execv("/usr/local/bin/thermometer-app", ["thermometer-app", "--measure"])

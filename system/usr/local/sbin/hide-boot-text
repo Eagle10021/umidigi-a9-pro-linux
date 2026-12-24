@@ -1,0 +1,10 @@
+#!/usr/bin/python3
+"""Display clean-up at start: drops the layer with the bootloader text and ignores the pictures unused transparency byte."""
+import mmap, os
+m = memoryview(mmap.mmap(os.open("/dev/mem", os.O_RDWR | os.O_SYNC), 0x1000, offset=0x14008000)).cast("I")
+SRC_CON, CON = 0x2C // 4, 0x30 // 4
+if m[CON] & ~0x100 == 0x20FF:
+    m[CON] = 0x20FF
+if m[SRC_CON] == 0x9:
+    m[SRC_CON] = 0x1
+print("layers", hex(m[SRC_CON]), "layer 0", hex(m[CON]))

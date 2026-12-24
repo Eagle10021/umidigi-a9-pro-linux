@@ -1,0 +1,6 @@
+#!/bin/sh
+# Switches off the camera, video, and AI parts of the chip; the add-on keeps the display part on
+set -e
+grep -q a9_unused_power /proc/modules || insmod /usr/local/lib/a9/a9-unused-power.ko
+f=/sys/devices/platform/soc/10006000.syscon/10006000.syscon:power-controller/state_synced
+[ "$(cat $f)" = 1 ] || printf 1 > $f

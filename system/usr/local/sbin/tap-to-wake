@@ -1,0 +1,74 @@
+#!/usr/bin/python3
+"""Double tap on the dark screen shows the always-on display for a few seconds; another one meanwhile wakes the phone.
+On the charger the always-on display stays lit and a double tap wakes the phone. With the always-on display switched off
+in Settings, a double tap always wakes. Sleeps until the glass is touched or the charger changes.
+
+Nothing happens while something is close to the front of the phone, such as in a pocket. Off: systemctl disable --now tap-to-wake"""
+import fcntl, os, pathlib, select, socket, struct, time
+TOUCH, EVENT = "/dev/input/by-path/platform-11007000.i2c-event", struct.Struct("llHHi")
+SHORT, PAUSE, STILL, NEAR = 0.3, 0.4, 70, 180            # seconds, seconds, dots a finger may move, dots between the taps
+SHOW = 5                                                 # seconds the always-on display stays
+COVERED = 1000                                           # proximity reading above which the front is covered
+screen = next(pathlib.Path("/sys/class/drm").glob("card0-*/dpms"))
+close = next((d / "in_proximity_raw" for d in pathlib.Path("/sys/bus/iio/devices").glob("iio:device*") if (d / "name").read_text().strip() == "stk3310"), None)
+keys = os.open("/dev/uinput", os.O_WRONLY)
+for code, value in ((0x40045564, 1), (0x40045565, 143)): fcntl.ioctl(keys, code, value)          # KEY_WAKEUP
+os.write(keys, struct.pack("<80sHHHHi", b"double tap", 6, 1, 1, 1, 0) + bytes(4 * 64 * 4)); fcntl.ioctl(keys, 0x5501)
+touch = os.open(TOUCH, os.O_RDONLY)
+kept, light = (pathlib.Path("/sys/module/simpledrm/parameters") / n for n in ("ambient", "ambient_light"))
+plug = pathlib.Path("/sys/class/power_supply/usb/online")
+news = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK, 15); news.bind((0, 1))    # device events
+awake = 0                                                # last touch while the screen was on
+until = None                                             # when the always-on display goes dark again
+dark, x, y, start, last = False, 0, 0, None, None
+
+
+def covered():
+    try: return close is not None and int(close.read_text()) > COVERED
+    except (OSError, ValueError): return False
+
+
+def charging(): return plug.read_text().strip() == "1"
+def always_on(): return kept.read_text().strip() == "Y"
+
+
+def double_tap():
+    global until
+    if covered(): return
+    if always_on() and until is None and not charging():
+        light.write_text("Y"); until = time.monotonic() + SHOW
+        return
+    for v in (1, 0): os.write(keys, EVENT.pack(0, 0, 1, 143, v) + EVENT.pack(0, 0, 0, 0, 0)); time.sleep(.03)
+
+
+light.write_text("Y" if charging() else "N")
+while True:
+    ready = select.select([touch, news], [], [], None if until is None else max(0, until - time.monotonic()))[0]
+    if until and time.monotonic() >= until:
+        until = None; light.write_text("Y" if charging() else "N")
+    if news in ready:
+        try:
+            if b"power_supply" in news.recv(65536) and until is None:
+                want = "Y" if charging() else "N"
+                if light.read_text().strip() != want: light.write_text(want)
+        except OSError: pass
+    if touch not in ready: continue
+    data = os.read(touch, EVENT.size * 64)
+    for at in range(0, len(data), EVENT.size):
+        sec, usec, kind, code, value = EVENT.unpack_from(data, at)
+        now = sec + usec / 1e6
+        if kind == 3 and code in (0, 53): x = value
+        elif kind == 3 and code in (1, 54): y = value
+        elif kind == 3 and code == 47 and value: start = last = None                            # a second finger: no tap
+        elif kind == 1 and code == 330 and value:
+            dark = screen.read_text().strip() == "Off" or always_on()
+            if not dark: awake = now
+            start = (now, None, None) if dark and now - awake > .8 else None       # not the taps that just turned it off
+        elif kind == 1 and code == 330 and start:
+            began, px, py = start; start = None
+            if now - began > SHORT or abs(x - px) > STILL or abs(y - py) > STILL: last = None; continue
+            if last and began - last[0] < PAUSE and abs(x - last[1]) < NEAR and abs(y - last[2]) < NEAR:
+                last = None
+                double_tap()
+            else: last = (now, x, y)
+        elif kind == 0 and start and start[1] is None: start = (start[0], x, y)

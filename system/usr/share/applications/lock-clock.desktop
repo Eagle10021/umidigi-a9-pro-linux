@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lock Screen Clock
+Comment=Style, font, colour, size and place of the lock screen's clock
+Exec=/usr/local/bin/lock-clock
+Icon=preferences-system-time
+Terminal=false
+StartupNotify=false
+Categories=Settings;

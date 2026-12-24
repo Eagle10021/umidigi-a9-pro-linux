@@ -1,0 +1,36 @@
+#!/bin/sh
+# Chooses where the phone's sound goes and which microphone is used, and plays or records with it.
+#   phone-sound speaker|earpiece|headphones      sends sound there
+#   phone-sound mic main|second|headset          records from there
+#   phone-sound play OUTPUT FILE.wav             plays directly, past PipeWire
+#   phone-sound record MIC FILE.wav SECONDS
+#   phone-sound setup                            the links that never change
+c() { amixer -q -c A9Pro cset name="$1" "$2" >/dev/null || echo "missing: $1" >&2; }
+setup() {
+	c 'ADDA_DL_CH1 DL1_CH1' on; c 'ADDA_DL_CH2 DL1_CH2' on
+	c 'UL1_CH1 ADDA_UL_CH1' on; c 'UL1_CH2 ADDA_UL_CH2' on
+	c 'DAC In Mux' 'Normal Path'; c 'Mic Type Mux' ACC
+	c 'ADC L Mux' 'Left Preamplifier'; c 'ADC R Mux' 'Right Preamplifier'
+}
+output() {
+	case $1 in
+	speaker) hp='LoudSPK Playback'; ear=Open;;	# the amplifier hangs on the headphone output
+	earpiece) hp=Open; ear='Voice Playback';;
+	headphones) hp='Audio Playback'; ear=Open;;
+	*) echo "unknown output $1" >&2; exit 2;;
+	esac
+	for o in Speaker Earpiece Headphones; do [ "$(echo $o | tr A-Z a-z)" = $1 ] || c "$o Switch" off; done
+	c 'HPL Mux' "$hp"; c 'HPR Mux' "$hp"; c 'RCV Mux' "$ear"
+	c "$(echo $1 | sed 's/./\u&/') Switch" on
+}
+mic() {
+	case $1 in main) i=AIN0;; headset) i=AIN1;; second) i=AIN2;; *) echo "unknown microphone $1" >&2; exit 2;; esac
+	c 'PGA L Mux' $i; c 'PGA R Mux' $i
+}
+case $1 in
+setup) setup;;
+mic) setup; mic "$2";;
+play) setup; output "$2"; exec aplay -q -D hw:A9Pro,0 "$3";;
+record) setup; mic "$2"; exec arecord -q -D hw:A9Pro,1 -f S16_LE -r 48000 -c 2 -d "$4" "$3";;
+*) setup; output "$1";;
+esac

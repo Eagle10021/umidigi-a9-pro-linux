@@ -1,0 +1,13 @@
+[Unit]
+Description=Shows the phone's folders to a computer on the cable
+After=multi-user.target
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+ExecStart=/usr/local/sbin/phone-files
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=graphical.target multi-user.target

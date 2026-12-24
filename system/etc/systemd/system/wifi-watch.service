@@ -1,0 +1,10 @@
+[Unit]
+Description=Reconnect Wi-Fi when the link has died
+After=NetworkManager.service
+
+[Service]
+ExecStart=/usr/local/sbin/wifi-watch
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

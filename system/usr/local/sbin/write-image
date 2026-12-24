@@ -1,0 +1,8 @@
+#!/bin/bash
+# On the phone: write-image boot|recovery FILE SHA256. Writes the image to that partition and reads it back.
+set -e; case $1 in boot|recovery) ;; *) exit 1;; esac
+[ "$(sha256sum "$2" | cut -c1-64)" = "$3" ] && [ "$(stat -c %s "$2")" = 33554432 ] || { echo "file is damaged"; exit 1; }
+D=$(readlink -f /dev/disk/by-partlabel/$1); [ "$(blockdev --getsize64 $D)" = 33554432 ]
+blockdev --setrw $D; trap 'blockdev --setro $D' EXIT
+dd if="$2" of=$D bs=1M conv=fsync status=none; blockdev --flushbufs $D
+[ "$(dd if=$D bs=1M iflag=direct status=none | sha256sum | cut -c1-64)" = "$3" ] && echo "$1 written and verified" || { echo "$1 READ-BACK DIFFERS: do not restart"; exit 1; }

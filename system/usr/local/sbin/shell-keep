@@ -1,0 +1,10 @@
+#!/usr/bin/python3
+"""Denial goes back to its original shell after three starts within a minute each. Run when the phone shuts down normally,
+this forgets the starts so far, so only real crashes count."""
+import json, os, pathlib, pwd
+kept = pathlib.Path(pwd.getpwuid(1000).pw_dir + "/.config/denial/plugin-composition.json")
+s = json.loads(kept.read_text())
+if s.get("selected") and not s.get("pending"):
+    s["recent_starts"] = s["last_start_ms"] = 0
+    owner = kept.stat(); new = kept.with_suffix(".new")
+    new.write_text(json.dumps(s, indent=2)); os.chmod(new, 0o600); os.chown(new, owner.st_uid, owner.st_gid); new.replace(kept); os.sync()

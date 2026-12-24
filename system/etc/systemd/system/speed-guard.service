@@ -1,0 +1,10 @@
+[Unit]
+Description=Processor speed control with a heat guard
+
+[Service]
+ExecStart=/usr/local/sbin/speed-guard
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

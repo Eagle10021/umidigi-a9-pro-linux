@@ -1,0 +1,8 @@
+#!/usr/bin/python3
+"""Opens the lock screen's clock editor in Denial."""
+import json, os, socket
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(5)
+    s.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], "denial/control.sock"))
+    s.sendall(json.dumps({"version": 1, "id": 1, "method": "shell.lockScreen.edit"}).encode() + b"\n")
+    print(s.makefile().readline().strip())

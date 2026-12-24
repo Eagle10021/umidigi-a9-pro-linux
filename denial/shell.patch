@@ -1,0 +1,4800 @@
+diff --git a/plugins/denial_clock/ui/lib/clock_face.dart b/plugins/denial_clock/ui/lib/clock_face.dart
+index 446f9b4..334585a 100644
+--- a/plugins/denial_clock/ui/lib/clock_face.dart
++++ b/plugins/denial_clock/ui/lib/clock_face.dart
+@@ -8,6 +8,10 @@ import 'package:denial_flutter_sdk/shell_theme.dart';
+ import 'package:denial_flutter_sdk/tokens.dart';
+ import 'package:denial_flutter_sdk/applications.dart';
+ 
++import 'clock_look.dart';
++
++export 'clock_look.dart';
++
+ part 'lock_clock_faces.dart';
+ 
+ /// The pieces of the clock face, for drawing them on separate layers.
+@@ -199,7 +203,8 @@ class HomeClockWidget extends StatelessWidget {
+                           overflow: TextOverflow.fade,
+                           softWrap: false,
+                           textAlign: TextAlign.center,
+-                          style: _timeStyle(timeSize, timeStretch),
++                          style: ClockLookScope.of(context)
++                              .apply(_timeStyle(timeSize, timeStretch)),
+                         ),
+                       ),
+                     ),
+diff --git a/plugins/denial_clock/ui/lib/clock_look.dart b/plugins/denial_clock/ui/lib/clock_look.dart
+new file mode 100644
+index 0000000..8354214
+--- /dev/null
++++ b/plugins/denial_clock/ui/lib/clock_look.dart
+@@ -0,0 +1,188 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++import 'dart:math' as math;
++
++import 'package:denial_flutter_sdk/tokens.dart';
++import 'package:flutter/widgets.dart';
++
++/// Families the lock clock can use. Null is Denial's own, which has a weight
++/// and a width to set.
++const clockFonts = <(String, String?)>[
++  ('Flex', null),
++  ('Round', 'Quicksand'),
++  ('Serif', 'Noto Serif Display'),
++  ('Tall', 'Bebas Neue'),
++  ('Script', 'Dancing Script'),
++  ('Curls', 'Lobster Two'),
++  ('Mono', 'JetBrains Mono'),
++];
++
++/// The user's changes to the lock screen's clock beside its style and size,
++/// which are Denial's own settings.
++@immutable
++class ClockLook {
++  const ClockLook({
++    this.color,
++    this.family,
++    this.weight = 0,
++    this.width = 1,
++    this.x = 0,
++    this.y = 0,
++  });
++
++  /// Null is white.
++  final Color? color;
++  final String? family;
++
++  /// Added to the style's own font weight.
++  final double weight;
++
++  /// Times the style's own font width.
++  final double width;
++
++  /// How far the clock moved, as shares of the screen.
++  final double x;
++  final double y;
++
++  ClockLook copyWith({
++    Color? Function()? color,
++    String? Function()? family,
++    double? weight,
++    double? width,
++    double? x,
++    double? y,
++  }) => ClockLook(
++    color: color == null ? this.color : color(),
++    family: family == null ? this.family : family(),
++    weight: weight ?? this.weight,
++    width: width ?? this.width,
++    x: x ?? this.x,
++    y: y ?? this.y,
++  );
++
++  Map<String, Object?> toJson() => {
++    'color': color?.toARGB32(),
++    'family': family,
++    'weight': weight,
++    'width': width,
++    'x': x,
++    'y': y,
++  };
++
++  static ClockLook fromJson(Object? json) {
++    if (json is! Map) return const ClockLook();
++    double number(String key, double fallback, double low, double high) {
++      final value = json[key];
++      return value is num ? value.toDouble().clamp(low, high) : fallback;
++    }
++
++    final color = json['color'];
++    final family = json['family'];
++    return ClockLook(
++      color: color is int ? Color(color | 0xff000000) : null,
++      family: clockFonts.any((font) => font.$2 == family)
++          ? family as String?
++          : null,
++      weight: number('weight', 0, -400, 500),
++      width: number('width', 1, 0.4, 1.5),
++      x: number('x', 0, -0.4, 0.4),
++      y: number('y', 0, -0.2, 0.6),
++    );
++  }
++
++  /// [style], a style's time, in this look's font.
++  TextStyle apply(TextStyle style) {
++    final family = this.family;
++    if (family != null) {
++      return style.copyWith(
++        fontFamily: family,
++        fontVariations: const [],
++        // Only Denial's own font is narrow when it is set tall.
++        fontSize: style.fontVariations == null ? null : style.fontSize! * 0.8,
++        height: 1,
++        fontWeight: weight >= 200 ? FontWeight.w700 : FontWeight.w400,
++      );
++    }
++    if (weight == 0 && width == 1) return style;
++    double axis(String tag, double fallback) {
++      for (final variation in style.fontVariations ?? const []) {
++        if (variation.axis == tag) return variation.value;
++      }
++      return fallback;
++    }
++
++    return style.copyWith(
++      fontFamily: ShellText.variableFontFamily,
++      fontVariations: [
++        FontVariation.weight(
++          (axis('wght', 400) + weight).clamp(100.0, 1000.0).toDouble(),
++        ),
++        FontVariation.width(
++          (axis('wdth', 100) * width).clamp(25.0, 151.0).toDouble(),
++        ),
++        FontVariation.opticalSize(math.min(axis('opsz', 24), 144.0).toDouble()),
++      ],
++    );
++  }
++
++  @override
++  bool operator ==(Object other) =>
++      other is ClockLook &&
++      other.color == color &&
++      other.family == family &&
++      other.weight == weight &&
++      other.width == width &&
++      other.x == x &&
++      other.y == y;
++
++  @override
++  int get hashCode => Object.hash(color, family, weight, width, x, y);
++}
++
++/// The lock clock's look under it; the clocks elsewhere have none.
++class ClockLookScope extends InheritedWidget {
++  const ClockLookScope({super.key, required this.look, required super.child});
++
++  final ClockLook look;
++
++  static ClockLook of(BuildContext context) =>
++      context.dependOnInheritedWidgetOfExactType<ClockLookScope>()?.look ??
++      const ClockLook();
++
++  @override
++  bool updateShouldNotify(ClockLookScope old) => old.look != look;
++}
++
++/// The saved look. [ClockLookNotifier.save] keeps a change.
++final clockLook = ClockLookNotifier();
++
++class ClockLookNotifier extends ValueNotifier<ClockLook> {
++  ClockLookNotifier() : super(const ClockLook()) {
++    try {
++      value = ClockLook.fromJson(jsonDecode(_file.readAsStringSync()));
++    } on Object {
++      // No file yet, or a damaged one: the clock as it comes.
++    }
++  }
++
++  static File get _file {
++    final config = Platform.environment['XDG_CONFIG_HOME'];
++    final base = config == null || config.isEmpty
++        ? '${Platform.environment['HOME']}/.config'
++        : config;
++    return File('$base/denial/clock-look.json');
++  }
++
++  Future<void> save() async {
++    try {
++      final file = _file;
++      await file.parent.create(recursive: true);
++      final next = File('${file.path}.new');
++      await next.writeAsString(jsonEncode(value.toJson()), flush: true);
++      await next.rename(file.path);
++    } on FileSystemException {
++      // The look still holds until the shell restarts.
++    }
++  }
++}
+diff --git a/plugins/denial_clock/ui/lib/lock_clock_faces.dart b/plugins/denial_clock/ui/lib/lock_clock_faces.dart
+index 9574b8e..9de4e8a 100644
+--- a/plugins/denial_clock/ui/lib/lock_clock_faces.dart
++++ b/plugins/denial_clock/ui/lib/lock_clock_faces.dart
+@@ -90,18 +90,20 @@ class _EditorialClockFace extends StatelessWidget {
+         final smallSize = (displaySize * 0.225).clamp(12.0, 40.0).toDouble();
+         // Keep opticalSize moderate so Roboto Flex retains clean, even strokes
+         // instead of thinning into hairlines at large display sizes.
+-        final displayStyle = TextStyle(
+-          fontFamily: ShellText.variableFontFamily,
+-          fontSize: displaySize,
+-          height: 0.90,
+-          fontWeight: FontWeight.w400,
+-          letterSpacing: 0,
+-          fontFeatures: const [FontFeature.tabularFigures()],
+-          fontVariations: const [
+-            FontVariation.weight(400),
+-            FontVariation.width(104),
+-            FontVariation.opticalSize(24),
+-          ],
++        final displayStyle = ClockLookScope.of(context).apply(
++          TextStyle(
++            fontFamily: ShellText.variableFontFamily,
++            fontSize: displaySize,
++            height: 0.90,
++            fontWeight: FontWeight.w400,
++            letterSpacing: 0,
++            fontFeatures: const [FontFeature.tabularFigures()],
++            fontVariations: const [
++              FontVariation.weight(400),
++              FontVariation.width(104),
++              FontVariation.opticalSize(24),
++            ],
++          ),
+         );
+         final glanceStyle = TextStyle(
+           color: crisp,
+@@ -388,19 +390,21 @@ class _StackedClockFace extends StatelessWidget {
+             .toDouble();
+         final detailScale = (digitSize / 105.0).clamp(0.9, 1.9).toDouble();
+         final dateGap = (digitSize * 0.08).clamp(6.0, 20.0).toDouble();
+-        final digitStyle = TextStyle(
+-          fontFamily: ShellText.variableFontFamily,
+-          color: bright,
+-          fontSize: digitSize,
+-          height: 0.86,
+-          fontWeight: FontWeight.w600,
+-          letterSpacing: -1.5,
+-          fontFeatures: const [FontFeature.tabularFigures()],
+-          fontVariations: const [
+-            FontVariation.weight(620),
+-            FontVariation.width(92),
+-            FontVariation.opticalSize(36),
+-          ],
++        final digitStyle = ClockLookScope.of(context).apply(
++          TextStyle(
++            fontFamily: ShellText.variableFontFamily,
++            color: bright,
++            fontSize: digitSize,
++            height: 0.86,
++            fontWeight: FontWeight.w600,
++            letterSpacing: -1.5,
++            fontFeatures: const [FontFeature.tabularFigures()],
++            fontVariations: const [
++              FontVariation.weight(620),
++              FontVariation.width(92),
++              FontVariation.opticalSize(36),
++            ],
++          ),
+         );
+         final dateStyle = TextStyle(
+           color: semi,
+@@ -571,18 +575,20 @@ class _CompactClockFace extends StatelessWidget {
+             .toDouble();
+         final detailScale = (timeSize / 92.0).clamp(0.9, 1.9).toDouble();
+         final gap = (timeSize * 0.10).clamp(6.0, 22.0).toDouble();
+-        final timeStyle = TextStyle(
+-          fontFamily: ShellText.variableFontFamily,
+-          fontSize: timeSize,
+-          height: 0.94,
+-          fontWeight: FontWeight.w400,
+-          letterSpacing: -0.5,
+-          fontFeatures: const [FontFeature.tabularFigures()],
+-          fontVariations: const [
+-            FontVariation.weight(380),
+-            FontVariation.width(100),
+-            FontVariation.opticalSize(24),
+-          ],
++        final timeStyle = ClockLookScope.of(context).apply(
++          TextStyle(
++            fontFamily: ShellText.variableFontFamily,
++            fontSize: timeSize,
++            height: 0.94,
++            fontWeight: FontWeight.w400,
++            letterSpacing: -0.5,
++            fontFeatures: const [FontFeature.tabularFigures()],
++            fontVariations: const [
++              FontVariation.weight(380),
++              FontVariation.width(100),
++              FontVariation.opticalSize(24),
++            ],
++          ),
+         );
+         final dateStyle = TextStyle(
+           color: semi,
+diff --git a/plugins/denial_desktop/lib/src/core/denial_shell.dart b/plugins/denial_desktop/lib/src/core/denial_shell.dart
+index 23585c4..af8699a 100644
+--- a/plugins/denial_desktop/lib/src/core/denial_shell.dart
++++ b/plugins/denial_desktop/lib/src/core/denial_shell.dart
+@@ -28,6 +28,7 @@ import 'package:denial_flutter_sdk/wallpaper.dart';
+ import '../widgets/fingerprint_mark.dart';
+ import '../widgets/input_layout_publisher.dart';
+ import '../widgets/mobile_screenshot_flash.dart';
++import '../widgets/phone_usb_sheet.dart';
+ import '../widgets/mobile_volume_hud.dart';
+ import '../widgets/low_battery_notification_binding.dart';
+ import '../widgets/network_sign_in_binding.dart';
+@@ -350,6 +351,8 @@ class _ProfileScene extends StatelessWidget {
+             const FirstUserSetupLayer(),
+             // A PIN or password an application asks for, under the keyboard.
+             const UserVerificationSheet(),
++            // What the cable is used for, when something is plugged in.
++            const PhoneUsbSheet(),
+             const SystemKeyboardLayer(hints: true),
+             // Above the keyboard so any gesture on the navigation pill closes
+             // the keyboard and performs the gesture normally.
+diff --git a/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart b/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart
+index e53b0ad..c7a78b9 100644
+--- a/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart
++++ b/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart
+@@ -1,3 +1,4 @@
++import 'package:denial_desktop/src/widgets/screenshot_corner_layer.dart';
+ import 'package:denial_flutter_sdk/actions.dart';
+ import 'package:denial_flutter_sdk/surfaces.dart';
+ import 'package:denial_flutter_sdk/dashboard.dart';
+@@ -10,6 +11,7 @@ import 'package:denial_flutter_sdk/window_frames.dart';
+ import 'package:denial_flutter_sdk/window_rules.dart';
+ 
+ import '../../core/denial_shell.dart';
++import '../../theme/wallpaper_tone.dart';
+ 
+ import 'package:denial_flutter_sdk/shell.dart';
+ import 'package:denial_flutter_sdk/environment.dart';
+@@ -84,6 +86,7 @@ class DenialShellApp extends StatelessWidget {
+         desktopPetHoldsProvider.overrideWithValue(desktopPetHolds),
+         desktopPetShadowsProvider.overrideWithValue(desktopPetShadows),
+         pluginWindowFrameProvider.overrideWithValue(desktopWindowFrame),
++        shellAccentProvider.overrideWith(tonedShellAccent),
+       ],
+       child: DenialShell(
+         settingsPages: settingsPages,
+@@ -93,6 +96,7 @@ class DenialShellApp extends StatelessWidget {
+           content: MobileApplicationScene(),
+           chrome: MobileShellChrome(),
+           overlays: <Widget>[
++            ScreenshotCornerLayer(),
+             NotificationBannerLayer(mobile: true),
+             MobileWallpaperSelectorLayer(),
+             LockScreenEditorLayer(),
+diff --git a/plugins/denial_desktop/lib/src/features/mobile/mobile_primary_window_stage.dart b/plugins/denial_desktop/lib/src/features/mobile/mobile_primary_window_stage.dart
+index a9fd7f2..2dac68a 100644
+--- a/plugins/denial_desktop/lib/src/features/mobile/mobile_primary_window_stage.dart
++++ b/plugins/denial_desktop/lib/src/features/mobile/mobile_primary_window_stage.dart
+@@ -1,8 +1,8 @@
++import 'package:denial_desktop/src/features/mobile/phone_window_rect.dart';
+ import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
+ 
+ import 'package:denial_flutter_sdk/models.dart';
+ import 'package:denial_flutter_sdk/motion.dart' show Motion, springTo;
+-import 'package:denial_flutter_sdk/rendering.dart';
+ import 'package:flutter/widgets.dart';
+ 
+ /// The app in front, filling the screen at rest. Whenever the apps move,
+@@ -40,7 +40,7 @@ class MobilePrimaryWindowStage extends StatelessWidget {
+         fit: StackFit.expand,
+         children: [
+           for (final app in behind)
+-            WindowContentRect(
++            PhoneWindowRect(
+               contentPadding: const EdgeInsets.only(
+                 top: ReferenceShellMetrics.statusBarHeight,
+               ),
+@@ -126,7 +126,7 @@ class _KeyboardResizeMotionState extends State<_KeyboardResizeMotion>
+     // change when the setting does.
+     return AnimatedBuilder(
+       animation: _aspect,
+-      builder: (context, _) => WindowContentRect(
++      builder: (context, _) => PhoneWindowRect(
+         contentPadding: const EdgeInsets.only(
+           top: ReferenceShellMetrics.statusBarHeight,
+         ),
+diff --git a/plugins/denial_desktop/lib/src/features/mobile/phone_window_rect.dart b/plugins/denial_desktop/lib/src/features/mobile/phone_window_rect.dart
+new file mode 100644
+index 0000000..2629270
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/features/mobile/phone_window_rect.dart
+@@ -0,0 +1,95 @@
++import 'package:denial_flutter_sdk/models.dart';
++import 'package:denial_flutter_sdk/rendering.dart';
++import 'package:flutter/widgets.dart';
++
++/// A phone app at its own height. An app that ends above the home pill keeps
++/// its size, and its lowest row fills the strip under it, as deniald does for
++/// the status bar. [WindowContentRect] alone would stretch the app over it.
++class PhoneWindowRect extends StatelessWidget {
++  const PhoneWindowRect({
++    super.key,
++    required this.window,
++    this.borderRadius = BorderRadius.zero,
++    this.active = false,
++    this.applyBackdrop = true,
++    this.contentPadding = EdgeInsets.zero,
++    this.fitWidth = false,
++    this.heightPerWidth,
++  });
++
++  final DenialWindow window;
++  final BorderRadius borderRadius;
++  final bool active;
++  final bool applyBackdrop;
++  final EdgeInsets contentPadding;
++  final bool fitWidth;
++  final double? heightPerWidth;
++
++  /// The strip's largest share of the width. An app that is shorter still, as
++  /// one above the keyboard or just opened, covers the screen as before.
++  static const double _largestStrip = 0.11;
++
++  /// The strip shows the app this many times taller, so one row fills it.
++  static const double _strip = 40;
++
++  Widget _content({required bool fit, double? aspect}) => WindowContentRect(
++    window: window,
++    borderRadius: borderRadius,
++    active: active,
++    applyBackdrop: applyBackdrop,
++    contentPadding: contentPadding,
++    fitWidth: fit,
++    heightPerWidth: aspect,
++  );
++
++  @override
++  Widget build(BuildContext context) => LayoutBuilder(
++    builder: (context, constraints) {
++      final size = constraints.biggest;
++      final width = window.surfaceWidth > 0
++          ? window.surfaceWidth
++          : window.width.toDouble();
++      final height = window.surfaceHeight > 0
++          ? window.surfaceHeight
++          : window.height.toDouble();
++      final drawn = width > 0 && size.isFinite
++          ? height * size.width / width
++          : size.height;
++      final gap = size.height - drawn;
++      final strip =
++          !window.isLocalFlutter &&
++          !window.inSplitGroup &&
++          gap > 0.5 &&
++          gap <= size.width * _largestStrip;
++      return Stack(
++        fit: StackFit.expand,
++        children: [
++          _content(
++            fit: fitWidth || strip,
++            aspect: fitWidth ? heightPerWidth : null,
++          ),
++          if (strip)
++            Positioned(
++              left: 0,
++              right: 0,
++              bottom: 0,
++              height: gap,
++              child: IgnorePointer(
++                child: ClipRect(
++                  child: OverflowBox(
++                    alignment: Alignment.bottomCenter,
++                    minHeight: drawn * _strip,
++                    maxHeight: drawn * _strip,
++                    child: _content(
++                      fit: true,
++                      aspect: drawn * _strip / size.width,
++                    ),
++                  ),
++                ),
++              ),
++            ),
++        ],
++      );
++    },
++  );
++}
+diff --git a/plugins/denial_desktop/lib/src/state/osk_shape.dart b/plugins/denial_desktop/lib/src/state/osk_shape.dart
+index b0089f7..9ed3dd5 100644
+--- a/plugins/denial_desktop/lib/src/state/osk_shape.dart
++++ b/plugins/denial_desktop/lib/src/state/osk_shape.dart
+@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import 'package:denial_flutter_sdk/settings.dart' show shellSettingsProvider;
+ 
++import '../widgets/osk/osk_look.dart';
+ import 'phone_desk.dart';
+ import 'reference_shell_metrics.dart';
+ import 'reference_shell_profile.dart';
+@@ -19,5 +20,12 @@ final oskShapeProvider = Provider<OskShape>((ref) {
+   final desktop =
+       ref.watch(effectiveShellPresentationProvider) ==
+       ReferenceShellProfile.desktop;
+-  return (split: desktop || split, height: height);
++  void changed() => ref.invalidateSelf();
++  oskLook.addListener(changed);
++  ref.onDispose(() => oskLook.removeListener(changed));
++  return (
++    split: desktop || split,
++    height: height,
++    numbers: oskLook.value.has(OskOption.numberRow),
++  );
+ });
+diff --git a/plugins/denial_desktop/lib/src/state/phone_usb.dart b/plugins/denial_desktop/lib/src/state/phone_usb.dart
+new file mode 100644
+index 0000000..8c7ddb0
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/state/phone_usb.dart
+@@ -0,0 +1,201 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter/widgets.dart';
++
++/// What is on the cable, as the phone-usb service tells it.
++@immutable
++class PhoneUsbDevice {
++  const PhoneUsbDevice({
++    required this.kind,
++    required this.name,
++    required this.mode,
++    required this.modes,
++    required this.charging,
++    required this.tailscale,
++    required this.remember,
++    required this.known,
++  });
++
++  factory PhoneUsbDevice.of(Map<String, Object?> json) => PhoneUsbDevice(
++    kind: json['kind'] as String? ?? 'unknown',
++    name: json['name'] as String? ?? '',
++    mode: json['mode'] as String? ?? 'power',
++    modes: [
++      for (final mode in json['modes'] as List<Object?>? ?? const [])
++        if (mode is String) mode,
++    ],
++    charging: json['charging'] == 'other',
++    tailscale: json['tailscale'] == true,
++    remember: json['remember'] == true,
++    known: (json['id'] as String? ?? '').isNotEmpty,
++  );
++
++  /// `phone`, `computer`, or `unknown` for one that tells nothing.
++  final String kind;
++
++  /// Its own name; empty when it gives none.
++  final String name;
++  final String mode;
++  final List<String> modes;
++
++  /// Whether this phone charges the other device.
++  final bool charging;
++  final bool tailscale;
++  final bool remember;
++
++  /// Whether it can be recognised the next time.
++  final bool known;
++
++  PhoneUsbDevice copyWith({
++    String? mode,
++    bool? charging,
++    bool? tailscale,
++    bool? remember,
++  }) => PhoneUsbDevice(
++    kind: kind,
++    name: name,
++    mode: mode ?? this.mode,
++    modes: modes,
++    charging: charging ?? this.charging,
++    tailscale: tailscale ?? this.tailscale,
++    remember: remember ?? this.remember,
++    known: known,
++  );
++}
++
++/// Follows the phone-usb service and passes it orders. Silent on a device
++/// without the service.
++class PhoneUsbLink extends ChangeNotifier {
++  PhoneUsbLink() {
++    _start();
++  }
++
++  static const _folder = '/run/phone-usb';
++
++  PhoneUsbDevice? device;
++
++  /// The name of this phone.
++  String self = 'This phone';
++
++  /// Why the last order did not work, in words for the menu.
++  String error = '';
++
++  /// Rises whenever the menu should open.
++  int opens = 0;
++
++  /// The order under way.
++  bool busy = false;
++
++  int? _lastOpen;
++  StreamSubscription<FileSystemEvent>? _changes;
++  Timer? _again;
++  bool _gone = false;
++
++  void _start() {
++    if (_gone) return;
++    final folder = Directory(_folder);
++    if (!folder.existsSync()) {
++      _again = Timer(const Duration(seconds: 20), _start);
++      return;
++    }
++    _changes = folder.watch().listen(
++      (event) {
++        final path = event is FileSystemMoveEvent
++            ? event.destination
++            : event.path;
++        if (path != null && path.endsWith('/state.json')) _read();
++      },
++      onDone: _retry,
++      onError: (_) => _retry(),
++    );
++    _read();
++  }
++
++  /// The service stopped, and its folder went with it.
++  void _retry() {
++    unawaited(_changes?.cancel());
++    _again?.cancel();
++    _again = Timer(const Duration(seconds: 5), _start);
++  }
++
++  void _read() {
++    try {
++      final text = File('$_folder/state.json').readAsStringSync();
++      _take((jsonDecode(text) as Map).cast<String, Object?>());
++    } on Object catch (error) {
++      debugPrint('phone-usb: $error');
++    }
++  }
++
++  void _take(Map<String, Object?> state) {
++    if (_gone) return;
++    self = state['self'] as String? ?? self;
++    final open = (state['open'] as num?)?.toInt() ?? 0;
++    // What was opened before the shell started is old news.
++    if (_lastOpen != null && open != _lastOpen && open > 0) opens++;
++    _lastOpen = open;
++    if (!busy) {
++      final connected = state['connected'];
++      device = connected is Map
++          ? PhoneUsbDevice.of(connected.cast<String, Object?>())
++          : null;
++      error = state['error'] as String? ?? '';
++    } else if (state['connected'] == null) {
++      device = null;
++    }
++    notifyListeners();
++  }
++
++  /// Shows [expected] at once and asks for it; what the service answers
++  /// counts.
++  Future<void> order(List<String> words, PhoneUsbDevice expected) async {
++    if (busy) return;
++    busy = true;
++    error = '';
++    device = expected;
++    notifyListeners();
++    Map<String, Object?>? answer;
++    try {
++      answer = await _ask(words).timeout(const Duration(seconds: 25));
++    } on Object catch (problem) {
++      debugPrint('phone-usb: $problem');
++    }
++    if (_gone) return;
++    busy = false;
++    if (answer == null) {
++      _read();
++      error = 'That did not work. Try again';
++      notifyListeners();
++    } else {
++      _take(answer);
++    }
++  }
++
++  Future<Map<String, Object?>> _ask(List<String> words) async {
++    final socket = await Socket.connect(
++      InternetAddress('$_folder/sock', type: InternetAddressType.unix),
++      0,
++    );
++    try {
++      socket.write('${jsonEncode(words)}\n');
++      final line = await socket
++          .cast<List<int>>()
++          .transform(utf8.decoder)
++          .transform(const LineSplitter())
++          .first;
++      return (jsonDecode(line) as Map).cast<String, Object?>();
++    } finally {
++      socket.destroy();
++    }
++  }
++
++  @override
++  void dispose() {
++    _gone = true;
++    _again?.cancel();
++    unawaited(_changes?.cancel());
++    super.dispose();
++  }
++}
+diff --git a/plugins/denial_desktop/lib/src/state/reference_shell_metrics.dart b/plugins/denial_desktop/lib/src/state/reference_shell_metrics.dart
+index ee6f7bf..d21e7f8 100644
+--- a/plugins/denial_desktop/lib/src/state/reference_shell_metrics.dart
++++ b/plugins/denial_desktop/lib/src/state/reference_shell_metrics.dart
+@@ -5,7 +5,8 @@ import 'package:flutter/widgets.dart';
+ /// The user's choices the keyboard's size follows. [split]: a keyboard wide
+ /// enough for it splits (`osk.split`). [height]: its keys' height against the
+ /// tuned one (`osk.height`).
+-typedef OskShape = ({bool split, double height});
++/// [numbers]: a portrait keyboard has a row of digits.
++typedef OskShape = ({bool split, double height, bool numbers});
+ 
+ class ReferenceShellMetrics {
+   const ReferenceShellMetrics._();
+@@ -42,6 +43,9 @@ class ReferenceShellMetrics {
+   /// The row of shortcut keys a portrait keyboard can show above its keys,
+   /// with the gap under it.
+   static const double oskShortcutRowExtent = 52.0;
++
++  /// The row of digits over a portrait keyboard's letters, with its gap.
++  static const double oskNumberRowExtent = 46.0;
+   static const double edgePanelMaxHeight =
+       edgePanelKeysMaxHeight + oskHandleHeight + oskSuggestionStripHeight;
+   static const double edgePanelOpenDistance = 86.0;
+@@ -165,7 +169,10 @@ class ReferenceShellMetrics {
+           math.min(keys + oskSuggestionStripHeight, oskSplitKeysMaxHeight) *
+           shape.height;
+     } else {
+-      final row = shortcuts && !landscape ? oskShortcutRowExtent : 0.0;
++      final row = landscape
++          ? 0.0
++          : (shape.numbers ? oskNumberRowExtent : 0.0) +
++                (shortcuts ? oskShortcutRowExtent : 0.0);
+       body = keys * shape.height + row + oskSuggestionStripHeight;
+     }
+     return math
+diff --git a/plugins/denial_desktop/lib/src/theme/wallpaper_tone.dart b/plugins/denial_desktop/lib/src/theme/wallpaper_tone.dart
+new file mode 100644
+index 0000000..5f21dbf
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/theme/wallpaper_tone.dart
+@@ -0,0 +1,30 @@
++import 'package:denial_flutter_sdk/settings.dart';
++import 'package:denial_flutter_sdk/wallpaper.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:material_ui/material_ui.dart';
++
++/// The accent of the shell. A colour taken from the wallpaper is only a seed:
++/// it can be as dark as the wallpaper itself, and then icons in it are hard to
++/// see. Material's main tone of the same hue is used instead. A colour picked
++/// by hand stays exactly as it was picked.
++WallpaperAccent tonedShellAccent(Ref ref) {
++  final (source, custom, light) = ref.watch(
++    shellSettingsProvider.select(
++      (settings) => (
++        settings.appearance.accentSource,
++        settings.appearance.customAccentColor,
++        settings.appearance.colorSchemePreference ==
++            DesktopColorSchemePreference.preferLight,
++      ),
++    ),
++  );
++  if (source == ShellAccentSource.custom) return WallpaperAccent(custom);
++  final found = ref.watch(wallpaperAccentProvider);
++  return WallpaperAccent(
++    ColorScheme.fromSeed(
++      seedColor: found.color,
++      brightness: light ? Brightness.light : Brightness.dark,
++    ).primary,
++    isResolved: found.isResolved,
++  );
++}
+diff --git a/plugins/denial_desktop/lib/src/widgets/app_flight_layer.dart b/plugins/denial_desktop/lib/src/widgets/app_flight_layer.dart
+index 2091f97..a153258 100644
+--- a/plugins/denial_desktop/lib/src/widgets/app_flight_layer.dart
++++ b/plugins/denial_desktop/lib/src/widgets/app_flight_layer.dart
+@@ -1,3 +1,4 @@
++import 'package:denial_desktop/src/features/mobile/phone_window_rect.dart';
+ import 'dart:async' show scheduleMicrotask;
+ import 'dart:math' as math;
+ import 'dart:ui' show lerpDouble;
+@@ -736,7 +737,7 @@ class _FlightView extends StatelessWidget {
+                       viewSize: viewSize,
+                     )
+                   : over.isEmpty
+-                  ? WindowSurface(
++                  ? PhoneWindowRect(
+                       window: window,
+                       contentPadding: const EdgeInsets.only(
+                         top: ReferenceShellMetrics.statusBarHeight,
+@@ -746,7 +747,7 @@ class _FlightView extends StatelessWidget {
+                       fit: StackFit.expand,
+                       children: [
+                         for (final shown in [window, ...over])
+-                          WindowSurface(
++                          PhoneWindowRect(
+                             key: ValueKey<int>(shown.objectId),
+                             window: shown,
+                             // Glass would hide the app beneath.
+diff --git a/plugins/denial_desktop/lib/src/widgets/edge_panel_layer.dart b/plugins/denial_desktop/lib/src/widgets/edge_panel_layer.dart
+index e45e689..e96f201 100644
+--- a/plugins/denial_desktop/lib/src/widgets/edge_panel_layer.dart
++++ b/plugins/denial_desktop/lib/src/widgets/edge_panel_layer.dart
+@@ -1,6 +1,8 @@
+ import 'package:denial_desktop/src/state/reference_shell_controller.dart';
+ import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
+ 
++import 'dart:io' show File;
++
+ import 'package:flutter/foundation.dart' show ValueListenable;
+ import 'package:flutter/widgets.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+@@ -14,6 +16,7 @@ import 'package:denial_flutter_sdk/shell_theme.dart';
+ import 'gesture_pill_tuck.dart';
+ import 'liquid_pill.dart';
+ import 'sampled_ink.dart';
++import 'osk/osk_look.dart';
+ import 'osk/shell_osk_host.dart';
+ import '../state/input_deck.dart';
+ import '../state/osk_shape.dart';
+@@ -826,6 +829,28 @@ class _EdgePanelContent extends ConsumerWidget {
+             ),
+           ),
+         ),
++        ValueListenableBuilder<OskLook>(
++          valueListenable: oskLook,
++          builder: (context, look, _) => look.picture == null
++              ? const SizedBox()
++              : ClipRRect(
++                  borderRadius: BorderRadius.vertical(
++                    top: Radius.circular(theme.panelRadius),
++                  ),
++                  child: RepaintBoundary(
++                    child: Image.file(
++                      File(look.picture!),
++                      fit: BoxFit.cover,
++                      cacheWidth: 1080,
++                      gaplessPlayback: true,
++                      color: const Color(0xff000000)
++                          .withValues(alpha: look.dim),
++                      colorBlendMode: BlendMode.srcATop,
++                      errorBuilder: (_, _, _) => const SizedBox(),
++                    ),
++                  ),
++                ),
++        ),
+         // Keep OSK presses inside the focused EditableText tap group. A
+         // keyboard key must not look like an outside tap and retire the
+         // editor before its command is delivered.
+diff --git a/plugins/denial_desktop/lib/src/widgets/lock/lock_clock_phone_editor.dart b/plugins/denial_desktop/lib/src/widgets/lock/lock_clock_phone_editor.dart
+new file mode 100644
+index 0000000..caa41aa
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/widgets/lock/lock_clock_phone_editor.dart
+@@ -0,0 +1,423 @@
++part of 'lock_screen_layer.dart';
++
++/// Changes a phone's lock clock over the lock wallpaper: a finger moves it, a
++/// pinch sizes it, and the panel under it has its style, font and colour.
++class _PhoneClockEditor extends ConsumerStatefulWidget {
++  const _PhoneClockEditor({required this.size, required this.onClose});
++
++  final Size size;
++  final VoidCallback onClose;
++
++  @override
++  ConsumerState<_PhoneClockEditor> createState() => _PhoneClockEditorState();
++}
++
++enum _ClockTab { style, font, color }
++
++class _PhoneClockEditorState extends ConsumerState<_PhoneClockEditor> {
++  static const _colors = [
++    Color(0xfff5d1cf),
++    Color(0xfffddde6),
++    Color(0xffff9eb5),
++    Color(0xffe0405e),
++    Color(0xffffb86b),
++    Color(0xffffe08a),
++    Color(0xffb7e4a0),
++    Color(0xff8fe3d5),
++    Color(0xff9ed0ff),
++    Color(0xff6fa8ff),
++    Color(0xffc8b6ff),
++  ];
++
++  _ClockTab _tab = _ClockTab.style;
++  // Read at once: a lazy field would first be read when cancelling.
++  final ClockLook _before = clockLook.value;
++  late final ShellLockScreenSettings _settingsBefore = ref
++      .read(shellSettingsProvider)
++      .lockScreen;
++  late LockClockStyle _style = _settingsBefore.clockStyle;
++  late double _scale = _settingsBefore.clockScale;
++  double _startScale = 1;
++  bool _kept = false;
++
++  @override
++  void dispose() {
++    // Closed another way, such as by the lock: nothing changes.
++    if (!_kept) clockLook.value = _before;
++    super.dispose();
++  }
++
++  void _change(ClockLook look) => clockLook.value = look;
++
++  void _keep() {
++    _kept = true;
++    unawaited(clockLook.save());
++    ref
++        .read(shellSettingsProvider.notifier)
++        .setLockScreen(clockStyle: _style, clockScale: _scale);
++    widget.onClose();
++  }
++
++  void _reset() {
++    _change(const ClockLook());
++    setState(() {
++      _style = LockClockStyle.classic;
++      _scale = 1;
++    });
++  }
++
++  void _drag(ScaleUpdateDetails details) {
++    if (details.pointerCount > 1) {
++      setState(() {
++        _scale = (_startScale * details.scale).clamp(0.65, 1.4).toDouble();
++      });
++      return;
++    }
++    final look = clockLook.value;
++    final size = widget.size;
++    _change(
++      look.copyWith(
++        x: (look.x + details.focalPointDelta.dx / size.width)
++            .clamp(-0.4, 0.4)
++            .toDouble(),
++        y: (look.y + details.focalPointDelta.dy / size.height)
++            .clamp(-0.12, 0.4)
++            .toDouble(),
++      ),
++    );
++  }
++
++  void _dragEnd(ScaleEndDetails details) {
++    final look = clockLook.value;
++    // Close to the middle counts as the middle.
++    if (look.x != 0 && look.x.abs() < 0.04) {
++      ref.read(hapticsServiceProvider).tick();
++      _change(look.copyWith(x: 0));
++    }
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final settings = ref.watch(shellSettingsProvider);
++    final face = _MobileFace.of(
++      widget.size,
++      settings.lockScreen.copyWith(clockStyle: _style, clockScale: _scale),
++      padReserved: false,
++    );
++    final clock = HomeClockInfo.fromShell(
++      now: ref.watch(clockProvider).value ?? DateTime.now(),
++      locale: ref.watch(clockLocaleProvider),
++      power: ref.watch(effectivePowerStatusProvider),
++      weather:
++          ref.watch(weatherProvider).value ?? ShellWeatherSnapshot.unavailable,
++      temperatureUnit: settings.localization.temperatureUnit,
++    );
++    return Stack(
++      fit: StackFit.expand,
++      children: [
++        _LockClockBlock(
++          clock: clock,
++          desktop: false,
++          style: _style,
++          scale: face.scale,
++          scaleAlignment: face.scaleAlignment,
++          showSystemStatus: settings.lockScreen.showSystemStatus,
++          block: face.clock,
++        ),
++        GestureDetector(
++          behavior: HitTestBehavior.opaque,
++          onScaleStart: (_) => _startScale = _scale,
++          onScaleUpdate: _drag,
++          onScaleEnd: _dragEnd,
++        ),
++        Positioned(left: 12, right: 12, bottom: 36, child: _panel(context)),
++      ],
++    );
++  }
++
++  Widget _panel(BuildContext context) => ValueListenableBuilder<ClockLook>(
++    valueListenable: clockLook,
++    builder: (context, look, _) => DecoratedBox(
++      decoration: BoxDecoration(
++        color: context.shellColors.surfaceContainer,
++        borderRadius: BorderRadius.circular(28),
++      ),
++      child: Padding(
++        padding: const EdgeInsets.all(16),
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            Row(
++              children: [
++                for (final (tab, name) in const [
++                  (_ClockTab.style, 'Style'),
++                  (_ClockTab.font, 'Font'),
++                  (_ClockTab.color, 'Colour'),
++                ])
++                  Expanded(
++                    child: _chip(
++                      context,
++                      name,
++                      chosen: tab == _tab,
++                      onTap: () => setState(() => _tab = tab),
++                    ),
++                  ),
++              ],
++            ),
++            const SizedBox(height: 12),
++            SizedBox(
++              height: 150,
++              child: switch (_tab) {
++                _ClockTab.style => _styles(context),
++                _ClockTab.font => _fonts(context, look),
++                _ClockTab.color => _colours(context, look),
++              },
++            ),
++            const SizedBox(height: 12),
++            Row(
++              children: [
++                Expanded(
++                  child: _LockEditorButton(
++                    icon: Icons.close_rounded,
++                    label: context.l10n.lockEditorCancel,
++                    onPressed: widget.onClose,
++                  ),
++                ),
++                const SizedBox(width: 8),
++                Expanded(
++                  child: _LockEditorButton(
++                    icon: Icons.restart_alt_rounded,
++                    label: context.l10n.lockEditorReset,
++                    onPressed: _reset,
++                  ),
++                ),
++                const SizedBox(width: 8),
++                Expanded(
++                  child: _LockEditorButton(
++                    icon: Icons.check_rounded,
++                    label: context.l10n.lockEditorDone,
++                    onPressed: _keep,
++                    primary: true,
++                  ),
++                ),
++              ],
++            ),
++          ],
++        ),
++      ),
++    ),
++  );
++
++  Widget _chip(
++    BuildContext context,
++    String name, {
++    required bool chosen,
++    required VoidCallback onTap,
++    TextStyle? style,
++  }) {
++    final accent = context.shellTheme.accentPalette;
++    return Semantics(
++      button: true,
++      selected: chosen,
++      child: GestureDetector(
++        behavior: HitTestBehavior.opaque,
++        onTap: onTap,
++        child: Container(
++          height: 40,
++          margin: const EdgeInsets.symmetric(horizontal: 3),
++          padding: const EdgeInsets.symmetric(horizontal: 12),
++          decoration: BoxDecoration(
++            color: chosen
++                ? accent.container
++                : context.shellColors.surfaceContainerHighest,
++            borderRadius: BorderRadius.circular(20),
++          ),
++          child: Center(
++            widthFactor: 1,
++            child: Text(
++              name,
++              maxLines: 1,
++              style: ShellText.cardTitle
++                  .copyWith(
++                    fontSize: 14,
++                    color: chosen
++                        ? accent.onContainer
++                        : context.shellColors.panelText,
++                  )
++                  .merge(style),
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++
++  Widget _slider(
++    BuildContext context,
++    String name,
++    double value,
++    ValueChanged<double> onChanged,
++  ) => Row(
++    children: [
++      SizedBox(
++        width: 64,
++        child: Text(
++          name,
++          style: ShellText.cardTitle.copyWith(
++            fontSize: 14,
++            color: context.shellColors.panelText,
++          ),
++        ),
++      ),
++      Expanded(
++        child: OskSlider(
++          color: context.shellColors.panelText,
++          value: value.clamp(0.0, 1.0).toDouble(),
++          onChanged: onChanged,
++        ),
++      ),
++    ],
++  );
++
++  Widget _styles(BuildContext context) => Column(
++    mainAxisAlignment: MainAxisAlignment.center,
++    children: [
++      Wrap(
++        alignment: WrapAlignment.center,
++        runSpacing: 6,
++        children: [
++          for (final (style, name) in const [
++            (LockClockStyle.classic, 'Classic'),
++            (LockClockStyle.stacked, 'Stacked'),
++            (LockClockStyle.editorial, 'Editorial'),
++            (LockClockStyle.compact, 'Compact'),
++            (LockClockStyle.mono, 'Mono'),
++          ])
++            _chip(
++              context,
++              name,
++              chosen: style == _style,
++              onTap: () => setState(() => _style = style),
++            ),
++        ],
++      ),
++      _slider(
++        context,
++        'Size',
++        (_scale - 0.65) / 0.75,
++        (value) => setState(() => _scale = 0.65 + value * 0.75),
++      ),
++    ],
++  );
++
++  Widget _fonts(BuildContext context, ClockLook look) => Column(
++    mainAxisAlignment: MainAxisAlignment.center,
++    children: [
++      SizedBox(
++        height: 40,
++        child: ListView(
++          scrollDirection: Axis.horizontal,
++          children: [
++            for (final (name, family) in clockFonts)
++              _chip(
++                context,
++                name,
++                chosen: look.family == family,
++                onTap: () => _change(look.copyWith(family: () => family)),
++                style: family == null ? null : TextStyle(fontFamily: family),
++              ),
++          ],
++        ),
++      ),
++      const SizedBox(height: 6),
++      _slider(
++        context,
++        'Weight',
++        (look.weight + 300) / 700,
++        (value) => _change(look.copyWith(weight: value * 700 - 300)),
++      ),
++      // Only Denial's own font has a width.
++      if (look.family == null)
++        _slider(
++          context,
++          'Width',
++          (look.width - 0.5) / 0.9,
++          (value) => _change(look.copyWith(width: 0.5 + value * 0.9)),
++        ),
++    ],
++  );
++
++  Widget _colours(BuildContext context, ClockLook look) {
++    final hsl = look.color == null ? null : HSLColor.fromColor(look.color!);
++    Widget dot(Color? color, Color shown) => GestureDetector(
++      behavior: HitTestBehavior.opaque,
++      onTap: () => _change(look.copyWith(color: () => color)),
++      child: Padding(
++        padding: const EdgeInsets.all(5),
++        child: Container(
++          width: 34,
++          height: 34,
++          decoration: BoxDecoration(
++            color: shown,
++            shape: BoxShape.circle,
++            border: Border.all(
++              color: look.color == color
++                  ? context.shellTheme.accentPalette.primary
++                  : context.shellColors.hairline,
++              width: look.color == color ? 3 : 1,
++            ),
++          ),
++        ),
++      ),
++    );
++    return Column(
++      mainAxisAlignment: MainAxisAlignment.center,
++      children: [
++        SizedBox(
++          height: 44,
++          child: ListView(
++            scrollDirection: Axis.horizontal,
++            children: [
++              dot(null, ShellMediaColors.contrastLight),
++              dot(
++                context.shellTheme.accentPalette.primary,
++                context.shellTheme.accentPalette.primary,
++              ),
++              for (final color in _colors) dot(color, color),
++            ],
++          ),
++        ),
++        _slider(
++          context,
++          'Hue',
++          (hsl?.hue ?? 0) / 360,
++          (value) => _change(
++            look.copyWith(
++              color: () => HSLColor.fromAHSL(
++                1,
++                value * 359,
++                math.max(hsl?.saturation ?? 0, 0.55),
++                hsl?.lightness ?? 0.75,
++              ).toColor(),
++            ),
++          ),
++        ),
++        _slider(
++          context,
++          'Light',
++          ((hsl?.lightness ?? 1) - 0.35) / 0.63,
++          (value) => _change(
++            look.copyWith(
++              color: () => HSLColor.fromAHSL(
++                1,
++                hsl?.hue ?? 0,
++                hsl?.saturation ?? 0,
++                0.35 + value * 0.63,
++              ).toColor(),
++            ),
++          ),
++        ),
++      ],
++    );
++  }
++}
+diff --git a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_background.dart b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_background.dart
+index 90d0e26..233fca0 100644
+--- a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_background.dart
++++ b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_background.dart
+@@ -457,6 +457,9 @@ class _MobileFace {
+   final bool tablet;
+ 
+   double get clockBottom {
++    final clock = tablet
++        ? this.clock
++        : this.clock.translate(0, clockLook.value.y * area.height);
+     final anchorY = clock.top + clock.height * (scaleAlignment.y + 1.0) / 2.0;
+     return anchorY + (clock.bottom - anchorY) * scale;
+   }
+@@ -590,6 +593,37 @@ class _LockClockBlock extends StatelessWidget {
+                 ? math.max(28.0, math.min(block.width, 640.0) * 0.065)
+                 : 24.0,
+           );
++    return ValueListenableBuilder<ClockLook>(
++      valueListenable: clockLook,
++      builder: (context, look, _) => _place(
++        look,
++        size,
++        block,
++        reserve,
++        horizontalPadding,
++        effectiveAlignment,
++      ),
++    );
++  }
++
++  Widget _place(
++    ClockLook look,
++    Size size,
++    Rect block,
++    double reserve,
++    EdgeInsets horizontalPadding,
++    Alignment effectiveAlignment,
++  ) {
++    // A phone's clock stands where the user moved it.
++    if (!desktop && !tablet) {
++      block = block.translate(look.x * size.width, look.y * size.height);
++    }
++    Widget tinted(Widget child) => look.color == null
++        ? child
++        : ColorFiltered(
++            colorFilter: ColorFilter.mode(look.color!, BlendMode.modulate),
++            child: child,
++          );
+     return Positioned(
+       left: block.left,
+       width: block.width,
+@@ -601,19 +635,24 @@ class _LockClockBlock extends StatelessWidget {
+           alignment: effectiveAlignment,
+           scale: scale,
+           child: RepaintBoundary(
+-            child: HomeClockWidget(
+-              clock: clock,
+-              style: style,
+-              showStatus: showSystemStatus,
+-              timeStretch: desktop ? 1.0 : 2.0,
+-              detailsAbove: !desktop,
+-              leftAligned: desktop,
+-              centeredBlock: tablet,
+-              dateColor: desktop
+-                  ? ShellMediaColors.lightForegroundSecondary
+-                  : ShellMediaColors.lightForeground,
+-              caption: caption,
+-              parts: parts,
++            child: tinted(
++              ClockLookScope(
++                look: look,
++                child: HomeClockWidget(
++                  clock: clock,
++                  style: style,
++                  showStatus: showSystemStatus,
++                  timeStretch: desktop ? 1.0 : 2.0,
++                  detailsAbove: !desktop,
++                  leftAligned: desktop,
++                  centeredBlock: tablet,
++                  dateColor: desktop
++                      ? ShellMediaColors.lightForegroundSecondary
++                      : ShellMediaColors.lightForeground,
++                  caption: caption,
++                  parts: parts,
++                ),
++              ),
+             ),
+           ),
+         ),
+diff --git a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_editor.dart b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_editor.dart
+index 8ce4087..2d6b1ba 100644
+--- a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_editor.dart
++++ b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_editor.dart
+@@ -195,6 +195,8 @@ class _LockScreenEditorLayerState extends ConsumerState<LockScreenEditorLayer> {
+                       _face(_size, style: clockStyle, clockScale: clockScale),
+                       clockStyle,
+                     )
++                  else if (_size.width < _size.height)
++                    _PhoneClockEditor(size: _size, onClose: _close)
+                   else
+                     _portrait(context),
+                 ],
+diff --git a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_layer.dart b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_layer.dart
+index 0a7fc03..ff9b31d 100644
+--- a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_layer.dart
++++ b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_layer.dart
+@@ -57,6 +57,7 @@ import '../../state/notification_groups.dart';
+ import '../edge_panel_layer.dart';
+ import '../fingerprint_mark.dart';
+ import '../mobile_ui_metrics.dart';
++import '../osk/osk_pages.dart' show OskSlider;
+ import '../notification_banner.dart';
+ 
+ import 'package:denial_flutter_sdk/effects.dart' show ShellBackdropBlur;
+@@ -71,6 +72,7 @@ import '../../state/phone_desk.dart';
+ import '../../state/reference_shell_controller.dart';
+ 
+ part 'lock_ambient_picture.dart';
++part 'lock_clock_phone_editor.dart';
+ part 'lock_authentication_panels.dart';
+ part 'lock_pin_stage.dart';
+ part 'lock_screen_editor.dart';
+diff --git a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_pane.dart b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_pane.dart
+index 54e02a2..e52437b 100644
+--- a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_pane.dart
++++ b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_pane.dart
+@@ -836,7 +836,10 @@ class _LiveLockClockBlock extends ConsumerWidget {
+ 
+   @override
+   Widget build(BuildContext context, WidgetRef ref) {
++    // A wide time shrinks the whole classic face to fit, so there every layer
++    // measures the same time, the status layer too.
+     final needsClock =
++        style == LockClockStyle.classic ||
+         parts.contains(HomeClockPart.time) ||
+         parts.contains(HomeClockPart.date);
+     // Keep the status and weather rows' layout size identical across the
+diff --git a/plugins/denial_desktop/lib/src/widgets/osk/osk_look.dart b/plugins/denial_desktop/lib/src/widgets/osk/osk_look.dart
+new file mode 100644
+index 0000000..b93d962
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/widgets/osk/osk_look.dart
+@@ -0,0 +1,213 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter/foundation.dart';
++
++/// The keyboard's switches, as its Preferences page shows them.
++enum OskOption {
++  autocorrect('Correct words'),
++  capitals('Capitals at the start of sentences'),
++  popup('Show the pressed key'),
++  numberRow('Number row'),
++  symbolHints('Hold keys for symbols'),
++  flick('Flick keys down for symbols', byDefault: false),
++  commaKey('Comma key'),
++  emojiKey('Emoji key'),
++  periodKey('Period key'),
++  borders('Key borders', byDefault: false),
++  doubleSpace('Double space for a period'),
++  punctuationSpace('Space after punctuation', byDefault: false),
++  apostrophe('Back to letters after an apostrophe'),
++  spaceCursor('Slide on space to move the cursor'),
++  glideDelete('Slide left from delete to delete words');
++
++  const OskOption(this.label, {this.byDefault = true});
++
++  final String label;
++  final bool byDefault;
++}
++
++/// How the phone's keyboard looks: the picture behind its keys and how dark
++/// it is. Kept in a file of its own, so Denial's settings stay as they are.
++@immutable
++class OskLook {
++  const OskLook({
++    this.picture,
++    this.dim = 0.4,
++    this.side = 0,
++    this.hold = 300,
++    this.changed = const {},
++  });
++
++  static const holdRange = (min: 150, max: 700);
++
++  /// Path of the picture; null shows the plain panel.
++  final String? picture;
++
++  /// How much black lies over the picture, from 0 to 1.
++  final double dim;
++
++  /// How long a key is held for its other characters, in milliseconds.
++  final int hold;
++
++  /// The options that are not as they come.
++  final Set<OskOption> changed;
++
++  bool has(OskOption option) => option.byDefault != changed.contains(option);
++
++  OskLook toggled(OskOption option) => copyWith(
++    changed: changed.contains(option)
++        ? changed.difference({option})
++        : {...changed, option},
++  );
++
++  /// One-handed: the keys stand at the left (-1) or right (1) side.
++  final int side;
++
++  OskLook withPicture(String? picture) => OskLook(
++    picture: picture,
++    dim: dim,
++    side: side,
++    hold: hold,
++    changed: changed,
++  );
++
++  OskLook copyWith({
++    double? dim,
++    int? side,
++    int? hold,
++    Set<OskOption>? changed,
++  }) => OskLook(
++    picture: picture,
++    dim: dim ?? this.dim,
++    hold: hold ?? this.hold,
++    changed: changed ?? this.changed,
++    side: side ?? this.side,
++  );
++
++  Map<String, Object?> toJson() => {
++    'picture': picture,
++    'dim': dim,
++    'hold': hold,
++    'changed': [for (final option in changed) option.name],
++    'side': side,
++    'emoji': recentEmoji,
++  };
++
++  static OskLook fromJson(Object? json) {
++    if (json is! Map) return const OskLook();
++    final picture = json['picture'];
++    final dim = json['dim'];
++    return OskLook(
++      picture: picture is String && picture.isNotEmpty ? picture : null,
++      dim: dim is num ? dim.toDouble().clamp(0.0, 0.85) : 0.4,
++      hold: switch (json['hold']) {
++        final int hold => hold.clamp(holdRange.min, holdRange.max),
++        _ => 300,
++      },
++      changed: switch (json['changed']) {
++        final List<Object?> names => {
++          for (final option in OskOption.values)
++            if (names.contains(option.name)) option,
++        },
++        _ => const {},
++      },
++      side: switch (json['side']) {
++        1 => 1,
++        -1 => -1,
++        _ => 0,
++      },
++    );
++  }
++}
++
++/// The emoji used last, newest first; saved with the look.
++final recentEmoji = <String>[];
++
++void rememberEmoji(String emoji) {
++  recentEmoji
++    ..remove(emoji)
++    ..insert(0, emoji);
++  if (recentEmoji.length > 40) recentEmoji.length = 40;
++  oskLook.change(oskLook.value);
++}
++
++/// The current look. Changing it saves it.
++final oskLook = OskLookNotifier();
++
++class OskLookNotifier extends ValueNotifier<OskLook> {
++  OskLookNotifier() : super(const OskLook()) {
++    _load();
++  }
++
++  Timer? _save;
++
++  static String get _home => Platform.environment['HOME'] ?? '/';
++
++  static File get _file {
++    final config = Platform.environment['XDG_CONFIG_HOME'];
++    final base = config == null || config.isEmpty ? '$_home/.config' : config;
++    return File('$base/denial/keyboard-look.json');
++  }
++
++  void _load() {
++    try {
++      final json = jsonDecode(_file.readAsStringSync());
++      final look = OskLook.fromJson(json);
++      if (json case {'emoji': final List<Object?> emoji}) {
++        recentEmoji.addAll(emoji.whereType<String>().take(40));
++      }
++      final picture = look.picture;
++      value = picture != null && !File(picture).existsSync()
++          ? look.withPicture(null)
++          : look;
++    } on Object {
++      // No file yet, or a damaged one: the plain panel.
++    }
++  }
++
++  void change(OskLook look) {
++    value = look;
++    _save?.cancel();
++    _save = Timer(const Duration(milliseconds: 400), () async {
++      try {
++        final file = _file;
++        await file.parent.create(recursive: true);
++        final next = File('${file.path}.new');
++        await next.writeAsString(jsonEncode(look.toJson()), flush: true);
++        await next.rename(file.path);
++      } on FileSystemException {
++        // The look still holds until the shell restarts.
++      }
++    });
++  }
++
++  /// The user's pictures, newest first. Screenshots are left out.
++  static Future<List<String>> pictures() async {
++    final found = <(DateTime, String)>[];
++    for (final (path, deep) in [
++      ('$_home/Pictures', false),
++      ('$_home/Pictures/Wallpapers', true),
++      ('$_home/Pictures/Keyboard', true),
++      ('$_home/Downloads', false),
++      ('/usr/share/backgrounds', true),
++    ]) {
++      try {
++        await for (final entry in Directory(path).list(recursive: deep)) {
++          final name = entry.path.toLowerCase();
++          if (entry is! File ||
++              !const ['.png', '.jpg', '.jpeg', '.webp'].any(name.endsWith)) {
++            continue;
++          }
++          found.add(((await entry.stat()).modified, entry.path));
++          if (found.length >= 200) break;
++        }
++      } on FileSystemException {
++        // A folder that is not there has no pictures.
++      }
++    }
++    found.sort((a, b) => b.$1.compareTo(a.$1));
++    return {for (final (_, path) in found) path}.take(60).toList();
++  }
++}
+diff --git a/plugins/denial_desktop/lib/src/widgets/osk/osk_pages.dart b/plugins/denial_desktop/lib/src/widgets/osk/osk_pages.dart
+new file mode 100644
+index 0000000..c26d968
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/widgets/osk/osk_pages.dart
+@@ -0,0 +1,909 @@
++import 'dart:io';
++
++import 'package:denial_flutter_sdk/shell_theme.dart';
++import 'package:denial_flutter_sdk/tokens.dart';
++import 'package:flutter/widgets.dart';
++import 'package:material_ui/material_ui.dart' show Icons;
++
++import 'osk_look.dart';
++import 'osk_words.dart';
++import 'osk_symbols.dart';
++
++/// What stands in place of the keys.
++enum OskPage { keys, tools, emoji, clipboard, editing, look, options, words }
++
++enum OskEdit { selectAll, copy, cut, paste }
++
++/// A tool of the keyboard's strip.
++class OskTool {
++  const OskTool(this.icon, this.label, this.onTap, {this.active = false});
++
++  final IconData icon;
++  final String label;
++  final VoidCallback onTap;
++  final bool active;
++}
++
++/// The tools, in place of the suggestions while there are none.
++class OskToolRow extends StatelessWidget {
++  const OskToolRow({super.key, required this.tools, required this.color});
++
++  final List<OskTool> tools;
++  final Color color;
++
++  @override
++  Widget build(BuildContext context) => Row(
++    children: [
++      for (final tool in tools)
++        Expanded(
++          child: OskToolButton(tool: tool, color: color),
++        ),
++    ],
++  );
++}
++
++class OskToolButton extends StatelessWidget {
++  const OskToolButton({super.key, required this.tool, required this.color});
++
++  final OskTool tool;
++  final Color color;
++
++  @override
++  Widget build(BuildContext context) {
++    final accent = context.shellTheme.accentPalette;
++    return Semantics(
++      button: true,
++      toggled: tool.active,
++      label: tool.label,
++      child: GestureDetector(
++        behavior: HitTestBehavior.opaque,
++        onTap: tool.onTap,
++        child: SizedBox.expand(
++          child: Center(
++            child: Container(
++              width: 40,
++              height: 40,
++              decoration: BoxDecoration(
++                color: tool.active ? accent.container : null,
++                shape: BoxShape.circle,
++              ),
++              child: Icon(
++                tool.icon,
++                size: 24,
++                color: tool.active ? accent.onContainer : color,
++              ),
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
++
++/// The bar under a page: back to the letters, the page's own [children], and
++/// Backspace where [onBackspace] is given.
++class _PageBar extends StatelessWidget {
++  const _PageBar({
++    required this.color,
++    required this.onKeys,
++    this.onBackspace,
++    this.children = const [],
++  });
++
++  final Color color;
++  final VoidCallback onKeys;
++  final VoidCallback? onBackspace;
++  final List<Widget> children;
++
++  @override
++  Widget build(BuildContext context) {
++    Widget button(Widget child, VoidCallback onTap, String label) => Semantics(
++      button: true,
++      label: label,
++      child: GestureDetector(
++        behavior: HitTestBehavior.opaque,
++        onTap: onTap,
++        child: SizedBox(width: 56, height: 44, child: Center(child: child)),
++      ),
++    );
++    return Row(
++      children: [
++        button(
++          Text(
++            'ABC',
++            style: ShellText.cardTitle.copyWith(color: color, fontSize: 16),
++          ),
++          onKeys,
++          'ABC',
++        ),
++        Expanded(
++          child: Row(
++            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
++            children: children,
++          ),
++        ),
++        if (onBackspace != null)
++          button(
++            Icon(Icons.backspace_outlined, color: color, size: 22),
++            onBackspace!,
++            'Backspace',
++          )
++        else
++          const SizedBox(width: 56),
++      ],
++    );
++  }
++}
++
++class OskEmojiPage extends StatefulWidget {
++  const OskEmojiPage({
++    super.key,
++    required this.color,
++    required this.onEmoji,
++    required this.onBackspace,
++    required this.onKeys,
++    required this.bottom,
++  });
++
++  final Color color;
++  final ValueChanged<String> onEmoji;
++  final VoidCallback onBackspace;
++  final VoidCallback onKeys;
++  final double bottom;
++
++  @override
++  State<OskEmojiPage> createState() => _OskEmojiPageState();
++}
++
++class _OskEmojiPageState extends State<OskEmojiPage> {
++  static int _lastPage = -1;
++  static final _emoji = [
++    for (final (_, all) in oskEmoji)
++      all.split(' ').where((emoji) => emoji.isNotEmpty).toList(),
++  ];
++
++  /// The page shown; -1 is the emoji used last.
++  int _page = recentEmoji.isEmpty && _lastPage < 0 ? 0 : _lastPage;
++
++  /// As they were when the page opened, so none moves under the finger.
++  final _recent = [...recentEmoji];
++
++  @override
++  Widget build(BuildContext context) {
++    final shown = _page < 0 ? _recent : _emoji[_page];
++    return Padding(
++      padding: EdgeInsets.fromLTRB(8, 2, 8, widget.bottom),
++      child: Column(
++        children: [
++          Expanded(
++            child: GridView.builder(
++              key: ValueKey(_page),
++              padding: EdgeInsets.zero,
++              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
++                maxCrossAxisExtent: 46,
++              ),
++              itemCount: shown.length,
++              itemBuilder: (context, index) => GestureDetector(
++                behavior: HitTestBehavior.opaque,
++                onTap: () {
++                  widget.onEmoji(shown[index]);
++                  rememberEmoji(shown[index]);
++                },
++                child: Center(
++                  child: Text(
++                    shown[index],
++                    style: const TextStyle(fontSize: 27, height: 1.1),
++                  ),
++                ),
++              ),
++            ),
++          ),
++          _PageBar(
++            color: widget.color,
++            onKeys: widget.onKeys,
++            onBackspace: widget.onBackspace,
++            children: [
++              for (var page = -1; page < oskEmoji.length; page++)
++                Expanded(
++                  child: GestureDetector(
++                    behavior: HitTestBehavior.opaque,
++                    onTap: () => setState(() => _lastPage = _page = page),
++                    child: SizedBox(
++                      height: 44,
++                      child: Center(
++                        child: Opacity(
++                          opacity: page == _page ? 1 : 0.45,
++                          child: page < 0
++                              ? Icon(
++                                  Icons.schedule_rounded,
++                                  size: 21,
++                                  color: widget.color,
++                                )
++                              : Text(
++                                  oskEmoji[page].$1,
++                                  style: const TextStyle(
++                                    fontSize: 19,
++                                    height: 1.1,
++                                  ),
++                                ),
++                        ),
++                      ),
++                    ),
++                  ),
++                ),
++            ],
++          ),
++        ],
++      ),
++    );
++  }
++}
++
++/// All tools as wide buttons, in two columns.
++class OskToolsPage extends StatelessWidget {
++  const OskToolsPage({
++    super.key,
++    required this.color,
++    required this.tools,
++    required this.bottom,
++  });
++
++  final Color color;
++  final List<OskTool> tools;
++  final double bottom;
++
++  @override
++  Widget build(BuildContext context) {
++    final accent = context.shellTheme.accentPalette;
++    return GridView.builder(
++      padding: EdgeInsets.fromLTRB(16, 6, 16, bottom),
++      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
++        crossAxisCount: 2,
++        mainAxisSpacing: 8,
++        crossAxisSpacing: 8,
++        mainAxisExtent: 48,
++      ),
++      itemCount: tools.length,
++      itemBuilder: (context, index) {
++        final tool = tools[index];
++        final ink = tool.active ? accent.onContainer : color;
++        return Semantics(
++          button: true,
++          toggled: tool.active,
++          child: GestureDetector(
++            behavior: HitTestBehavior.opaque,
++            onTap: tool.onTap,
++            child: DecoratedBox(
++              decoration: BoxDecoration(
++                color: tool.active
++                    ? accent.container
++                    : color.withValues(alpha: 0.13),
++                borderRadius: BorderRadius.circular(24),
++              ),
++              child: Row(
++                children: [
++                  const SizedBox(width: 16),
++                  Icon(tool.icon, size: 22, color: ink),
++                  const SizedBox(width: 12),
++                  Expanded(
++                    child: Text(
++                      tool.label,
++                      maxLines: 1,
++                      overflow: TextOverflow.ellipsis,
++                      style: ShellText.cardTitle.copyWith(
++                        color: ink,
++                        fontSize: 15,
++                        fontWeight: FontWeight.w500,
++                      ),
++                    ),
++                  ),
++                ],
++              ),
++            ),
++          ),
++        );
++      },
++    );
++  }
++}
++
++/// Moves the cursor, selects, and cuts, copies and pastes.
++class OskEditingPage extends StatefulWidget {
++  const OskEditingPage({
++    super.key,
++    required this.color,
++    required this.onKey,
++    required this.onEdit,
++    required this.onKeys,
++    required this.bottom,
++  });
++
++  final Color color;
++  final void Function(String key, {bool shift}) onKey;
++  final ValueChanged<OskEdit> onEdit;
++  final VoidCallback onKeys;
++  final double bottom;
++
++  @override
++  State<OskEditingPage> createState() => _OskEditingPageState();
++}
++
++class _OskEditingPageState extends State<OskEditingPage> {
++  bool _selecting = false;
++
++  void _move(String key) => widget.onKey(key, shift: _selecting);
++
++  void _end(OskEdit edit) {
++    widget.onEdit(edit);
++    setState(() => _selecting = false);
++  }
++
++  Widget _button(
++    Object face,
++    VoidCallback onTap, {
++    int flex = 1,
++    bool active = false,
++  }) {
++    final accent = context.shellTheme.accentPalette;
++    final ink = active ? accent.onContainer : widget.color;
++    return Expanded(
++      flex: flex,
++      child: Padding(
++        padding: const EdgeInsets.all(3),
++        child: GestureDetector(
++          behavior: HitTestBehavior.opaque,
++          onTap: onTap,
++          child: DecoratedBox(
++            decoration: BoxDecoration(
++              color: active
++                  ? accent.container
++                  : widget.color.withValues(alpha: 0.13),
++              borderRadius: context.shellTheme.borderRadius(14),
++            ),
++            child: Center(
++              child: face is IconData
++                  ? Icon(face, size: 26, color: ink)
++                  : FittedBox(
++                      fit: BoxFit.scaleDown,
++                      child: Text(
++                        '$face',
++                        style: ShellText.cardTitle.copyWith(
++                          color: ink,
++                          fontSize: 15,
++                          fontWeight: FontWeight.w500,
++                        ),
++                      ),
++                    ),
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++
++  Widget _row(List<Widget> children) => Expanded(
++    child: Row(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: children,
++    ),
++  );
++
++  @override
++  Widget build(BuildContext context) => Padding(
++    padding: EdgeInsets.fromLTRB(8, 2, 8, widget.bottom),
++    child: Column(
++      children: [
++        _row([
++          _button(Icons.first_page_rounded, () => _move('Home')),
++          _button(Icons.keyboard_arrow_up_rounded, () => _move('Up')),
++          _button(Icons.last_page_rounded, () => _move('End')),
++          _button('Copy', () => _end(OskEdit.copy)),
++        ]),
++        _row([
++          _button(Icons.keyboard_arrow_left_rounded, () => _move('Left')),
++          _button(
++            'Select',
++            () => setState(() => _selecting = !_selecting),
++            active: _selecting,
++          ),
++          _button(Icons.keyboard_arrow_right_rounded, () => _move('Right')),
++          _button('Cut', () => _end(OskEdit.cut)),
++        ]),
++        _row([
++          _button('Select all', () => widget.onEdit(OskEdit.selectAll)),
++          _button(Icons.keyboard_arrow_down_rounded, () => _move('Down')),
++          _button(Icons.backspace_outlined, () => widget.onKey('BackSpace')),
++          _button('Paste', () => _end(OskEdit.paste)),
++        ]),
++        _PageBar(color: widget.color, onKeys: widget.onKeys),
++      ],
++    ),
++  );
++}
++
++class OskClipboardPage extends StatelessWidget {
++  const OskClipboardPage({
++    super.key,
++    required this.color,
++    required this.entries,
++    required this.onPaste,
++    required this.onKeys,
++    required this.bottom,
++  });
++
++  final Color color;
++
++  /// Id and beginning of each copied text, newest first.
++  final List<(int, String)> entries;
++  final ValueChanged<int> onPaste;
++  final VoidCallback onKeys;
++  final double bottom;
++
++  @override
++  Widget build(BuildContext context) {
++    final style = ShellText.cardTitle.copyWith(
++      color: color,
++      fontSize: 15,
++      fontWeight: FontWeight.w400,
++      height: 1.25,
++    );
++    return Padding(
++      padding: EdgeInsets.fromLTRB(10, 2, 10, bottom),
++      child: Column(
++        children: [
++          Expanded(
++            child: entries.isEmpty
++                ? Center(child: Text('Copied text shows up here', style: style))
++                : GridView.builder(
++                    padding: const EdgeInsets.only(bottom: 4),
++                    gridDelegate:
++                        const SliverGridDelegateWithFixedCrossAxisCount(
++                          crossAxisCount: 2,
++                          mainAxisSpacing: 8,
++                          crossAxisSpacing: 8,
++                          childAspectRatio: 2.3,
++                        ),
++                    itemCount: entries.length,
++                    itemBuilder: (context, index) => GestureDetector(
++                      onTap: () => onPaste(entries[index].$1),
++                      child: Container(
++                        padding: const EdgeInsets.all(10),
++                        decoration: BoxDecoration(
++                          color: color.withValues(alpha: 0.13),
++                          borderRadius: context.shellTheme.borderRadius(14),
++                        ),
++                        child: Text(
++                          entries[index].$2,
++                          maxLines: 3,
++                          overflow: TextOverflow.ellipsis,
++                          style: style,
++                        ),
++                      ),
++                    ),
++                  ),
++          ),
++          _PageBar(color: color, onKeys: onKeys),
++        ],
++      ),
++    );
++  }
++}
++
++/// Chooses the picture behind the keys, how dark it is, and key borders.
++class OskLookPage extends StatefulWidget {
++  const OskLookPage({
++    super.key,
++    required this.color,
++    required this.onKeys,
++    required this.bottom,
++  });
++
++  final Color color;
++  final VoidCallback onKeys;
++  final double bottom;
++
++  @override
++  State<OskLookPage> createState() => _OskLookPageState();
++}
++
++class _OskLookPageState extends State<OskLookPage> {
++  late final Future<List<String>> _pictures = OskLookNotifier.pictures();
++
++  @override
++  Widget build(BuildContext context) {
++    final style = ShellText.cardTitle.copyWith(
++      color: widget.color,
++      fontSize: 14,
++      height: 1.2,
++    );
++    return Padding(
++      padding: EdgeInsets.fromLTRB(10, 2, 10, widget.bottom),
++      child: ValueListenableBuilder<OskLook>(
++        valueListenable: oskLook,
++        builder: (context, look, _) => Column(
++          children: [
++            Expanded(
++              child: FutureBuilder<List<String>>(
++                future: _pictures,
++                builder: (context, found) {
++                  final pictures = found.data ?? const <String>[];
++                  return GridView.builder(
++                    padding: EdgeInsets.zero,
++                    gridDelegate:
++                        const SliverGridDelegateWithMaxCrossAxisExtent(
++                          maxCrossAxisExtent: 112,
++                          mainAxisSpacing: 8,
++                          crossAxisSpacing: 8,
++                          childAspectRatio: 1.4,
++                        ),
++                    itemCount: pictures.length + 1,
++                    itemBuilder: (context, index) {
++                      final path = index == 0 ? null : pictures[index - 1];
++                      return _tile(context, look, path, style);
++                    },
++                  );
++                },
++              ),
++            ),
++            _PageBar(
++              color: widget.color,
++              onKeys: widget.onKeys,
++              children: [
++                Text('Darker', style: style),
++                Expanded(
++                  child: OskSlider(
++                    color: widget.color,
++                    value: look.dim / 0.85,
++                    onChanged: (value) =>
++                        oskLook.change(look.copyWith(dim: value * 0.85)),
++                  ),
++                ),
++                GestureDetector(
++                  behavior: HitTestBehavior.opaque,
++                  onTap: () => oskLook.change(look.toggled(OskOption.borders)),
++                  child: Padding(
++                    padding: const EdgeInsets.symmetric(vertical: 12),
++                    child: Row(
++                      children: [
++                        Icon(
++                          look.has(OskOption.borders)
++                              ? Icons.check_box_rounded
++                              : Icons.check_box_outline_blank_rounded,
++                          size: 20,
++                          color: widget.color,
++                        ),
++                        const SizedBox(width: 4),
++                        Text('Key borders', style: style),
++                      ],
++                    ),
++                  ),
++                ),
++              ],
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++
++  Widget _tile(
++    BuildContext context,
++    OskLook look,
++    String? path,
++    TextStyle style,
++  ) {
++    final radius = context.shellTheme.borderRadius(12);
++    final chosen = look.picture == path;
++    return GestureDetector(
++      onTap: () => oskLook.change(look.withPicture(path)),
++      child: Container(
++        foregroundDecoration: BoxDecoration(
++          borderRadius: radius,
++          border: Border.all(
++            color: chosen
++                ? context.shellTheme.accentPalette.primary
++                : widget.color.withValues(alpha: 0.2),
++            width: chosen ? 3 : 1,
++          ),
++        ),
++        child: ClipRRect(
++          borderRadius: radius,
++          child: path == null
++              ? Center(child: Text('No picture', style: style))
++              : Image.file(
++                  File(path),
++                  fit: BoxFit.cover,
++                  cacheWidth: 320,
++                  errorBuilder: (_, _, _) => const SizedBox(),
++                ),
++        ),
++      ),
++    );
++  }
++}
++
++/// The user's own words and shortcuts. The word in the field can be added,
++/// or be made a shortcut for the text copied last.
++class OskWordsPage extends StatelessWidget {
++  const OskWordsPage({
++    super.key,
++    required this.color,
++    required this.word,
++    required this.copied,
++    required this.onKeys,
++    required this.bottom,
++  });
++
++  final Color color;
++
++  /// The word just before the cursor, empty without one.
++  final String word;
++  final String? copied;
++  final VoidCallback onKeys;
++  final double bottom;
++
++  @override
++  Widget build(BuildContext context) {
++    final style = ShellText.cardTitle.copyWith(
++      color: color,
++      fontSize: 15,
++      fontWeight: FontWeight.w400,
++      height: 1.25,
++    );
++    Widget row(String text, IconData icon, String label, VoidCallback onTap) =>
++        SizedBox(
++          height: 44,
++          child: Row(
++            children: [
++              Expanded(
++                child: Text(
++                  text,
++                  maxLines: 1,
++                  overflow: TextOverflow.ellipsis,
++                  style: style,
++                ),
++              ),
++              Semantics(
++                button: true,
++                label: label,
++                child: GestureDetector(
++                  behavior: HitTestBehavior.opaque,
++                  onTap: onTap,
++                  child: SizedBox(
++                    width: 52,
++                    height: 44,
++                    child: Icon(icon, size: 22, color: color),
++                  ),
++                ),
++              ),
++            ],
++          ),
++        );
++    final copied = this.copied;
++    return Padding(
++      padding: EdgeInsets.fromLTRB(16, 2, 8, bottom),
++      child: ValueListenableBuilder<OskWords>(
++        valueListenable: oskWords,
++        builder: (context, words, _) => Column(
++          children: [
++            Expanded(
++              child: ListView(
++                padding: EdgeInsets.zero,
++                children: [
++                  if (word.isNotEmpty && words.own(word) == null)
++                    row(
++                      'Add “$word”',
++                      Icons.add_rounded,
++                      'Add $word',
++                      () => oskWords.change(words.withWord(word)),
++                    ),
++                  if (word.isNotEmpty &&
++                      copied != null &&
++                      words.shortcuts[word.toLowerCase()] != copied)
++                    row(
++                      '“$word” for “$copied”',
++                      Icons.add_rounded,
++                      'Add shortcut',
++                      () => oskWords.change(words.withShortcut(word, copied)),
++                    ),
++                  if (words.words.isEmpty && words.shortcuts.isEmpty)
++                    Padding(
++                      padding: const EdgeInsets.only(top: 10, right: 8),
++                      child: Text(
++                        'Type a word and tap it above the keys to keep it. '
++                        'For a shortcut, copy its long text, type the short '
++                        'one and open this page.',
++                        style: style,
++                      ),
++                    ),
++                  for (final MapEntry(:key, :value) in words.shortcuts.entries)
++                    row(
++                      '$key   $value',
++                      Icons.delete_outline_rounded,
++                      'Remove $key',
++                      () => oskWords.change(words.withoutShortcut(key)),
++                    ),
++                  for (final own in words.words)
++                    row(
++                      own,
++                      Icons.delete_outline_rounded,
++                      'Remove $own',
++                      () => oskWords.change(words.withoutWord(own)),
++                    ),
++                ],
++              ),
++            ),
++            _PageBar(color: color, onKeys: onKeys),
++          ],
++        ),
++      ),
++    );
++  }
++}
++
++/// A slider from 0 to 1.
++class OskSlider extends StatelessWidget {
++  const OskSlider({
++    super.key,
++    required this.color,
++    required this.value,
++    required this.onChanged,
++  });
++
++  final Color color;
++  final double value;
++  final ValueChanged<double> onChanged;
++
++  @override
++  Widget build(BuildContext context) => LayoutBuilder(
++    builder: (context, constraints) {
++      final width = constraints.maxWidth;
++      void set(double x) =>
++          onChanged(((x - 12) / (width - 24)).clamp(0.0, 1.0));
++      final at = 12 + (width - 24) * value;
++      return GestureDetector(
++        behavior: HitTestBehavior.opaque,
++        onTapDown: (details) => set(details.localPosition.dx),
++        onHorizontalDragUpdate: (details) => set(details.localPosition.dx),
++        child: SizedBox(
++          height: 44,
++          child: Stack(
++            children: [
++              Positioned(
++                left: 12,
++                right: 12,
++                top: 20,
++                height: 4,
++                child: DecoratedBox(
++                  decoration: BoxDecoration(
++                    color: color.withValues(alpha: 0.3),
++                    borderRadius: BorderRadius.circular(2),
++                  ),
++                ),
++              ),
++              Positioned(
++                left: at - 9,
++                top: 13,
++                width: 18,
++                height: 18,
++                child: DecoratedBox(
++                  decoration: BoxDecoration(
++                    color: context.shellTheme.accentPalette.primary,
++                    shape: BoxShape.circle,
++                  ),
++                ),
++              ),
++            ],
++          ),
++        ),
++      );
++    },
++  );
++}
++
++/// The keyboard's own switches; the rest is in Settings.
++class OskOptionsPage extends StatelessWidget {
++  const OskOptionsPage({
++    super.key,
++    required this.color,
++    required this.onKeys,
++    required this.onSettings,
++    required this.bottom,
++  });
++
++  final Color color;
++  final VoidCallback onKeys;
++  final VoidCallback? onSettings;
++  final double bottom;
++
++  @override
++  Widget build(BuildContext context) {
++    final style = ShellText.cardTitle.copyWith(
++      color: color,
++      fontSize: 15,
++      fontWeight: FontWeight.w400,
++    );
++    return Padding(
++      padding: EdgeInsets.fromLTRB(16, 2, 12, bottom),
++      child: ValueListenableBuilder<OskLook>(
++        valueListenable: oskLook,
++        builder: (context, look, _) => Column(
++          children: [
++            Expanded(
++              child: ListView(
++                padding: EdgeInsets.zero,
++                children: [
++                  for (final option in OskOption.values)
++                    Semantics(
++                      toggled: look.has(option),
++                      child: GestureDetector(
++                        behavior: HitTestBehavior.opaque,
++                        onTap: () => oskLook.change(look.toggled(option)),
++                        child: SizedBox(
++                          height: 44,
++                          child: Row(
++                            children: [
++                              Expanded(child: Text(option.label, style: style)),
++                              Icon(
++                                look.has(option)
++                                    ? Icons.toggle_on_rounded
++                                    : Icons.toggle_off_outlined,
++                                size: 38,
++                                color: look.has(option)
++                                    ? context.shellTheme.accentPalette.primary
++                                    : color.withValues(alpha: 0.6),
++                              ),
++                            ],
++                          ),
++                        ),
++                      ),
++                    ),
++                  Row(
++                    children: [
++                      Text('Hold for ${look.hold} ms', style: style),
++                      Expanded(
++                        child: OskSlider(
++                          color: color,
++                          value:
++                              (look.hold - OskLook.holdRange.min) /
++                              (OskLook.holdRange.max - OskLook.holdRange.min),
++                          onChanged: (value) => oskLook.change(
++                            look.copyWith(
++                              hold:
++                                  OskLook.holdRange.min +
++                                  (value *
++                                              (OskLook.holdRange.max -
++                                                  OskLook.holdRange.min) /
++                                              10)
++                                          .round() *
++                                      10,
++                            ),
++                          ),
++                        ),
++                      ),
++                    ],
++                  ),
++                ],
++              ),
++            ),
++            _PageBar(
++              color: color,
++              onKeys: onKeys,
++              children: [
++                if (onSettings != null)
++                  GestureDetector(
++                    behavior: HitTestBehavior.opaque,
++                    onTap: onSettings,
++                    child: Padding(
++                      padding: const EdgeInsets.all(12),
++                      child: Text('More in Settings', style: style),
++                    ),
++                  ),
++              ],
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++}
+diff --git a/plugins/denial_desktop/lib/src/widgets/osk/osk_symbols.dart b/plugins/denial_desktop/lib/src/widgets/osk/osk_symbols.dart
+new file mode 100644
+index 0000000..756e306
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/widgets/osk/osk_symbols.dart
+@@ -0,0 +1,107 @@
++/// The symbol a long press on a letter types, shown small in its corner.
++const oskLetterSymbols = <String, String>{
++  'q': '%',
++  'w': r'\',
++  'e': '|',
++  'r': '=',
++  't': '[',
++  'y': ']',
++  'u': '<',
++  'i': '>',
++  'o': '{',
++  'p': '}',
++  'a': '@',
++  's': '#',
++  'd': r'$',
++  'f': '_',
++  'g': '&',
++  'h': '-',
++  'j': '+',
++  'k': '(',
++  'l': ')',
++  'z': '*',
++  'x': '"',
++  'c': "'",
++  'v': ':',
++  'b': ';',
++  'n': '!',
++  'm': '?',
++};
++
++/// The emoji panel's pages, each with the emoji that stands for it.
++const oskEmoji = <(String, String)>[
++  (
++    '😀',
++    '😀 😃 😄 😁 😆 😅 🤣 😂 🙂 🙃 😉 😊 😇 🥰 😍 🤩 😘 😗 😚 😙 😋 😛 😜 🤪 😝 🤑 🤗 🤭 🤫 🤔 '
++        '🤐 🤨 😐 😑 😶 😏 😒 🙄 😬 🤥 😌 😔 😪 🤤 😴 😷 🤒 🤕 🤢 🤮 🤧 🥵 🥶 🥴 😵 🤯 🤠 🥳 😎 🤓 '
++        '🧐 😕 😟 🙁 😮 😯 😲 😳 🥺 😦 😧 😨 😰 😥 😢 😭 😱 😖 😣 😞 😓 😩 😫 🥱 😤 😡 😠 🤬 😈 👿 '
++        '💀 💩 🤡 👹 👺 👻 👽 👾 🤖 😺 😸 😹 😻 😼 😽 🙀 😿 😾',
++  ),
++  (
++    '👋',
++    '👋 🤚 🖐 ✋ 🖖 👌 🤏 ✌ 🤞 🤟 🤘 🤙 👈 👉 👆 🖕 👇 ☝ 👍 👎 ✊ 👊 🤛 🤜 👏 🙌 👐 🤲 🤝 🙏 '
++        '✍ 💅 🤳 💪 👀 👁 👄 👅 👂 👃 🧠 🦷 🦴 👶 🧒 👦 👧 🧑 👨 👩 🧓 👴 👵 🙍 🙎 🙅 🙆 💁 🙋 🙇 🤦 🤷 '
++        '💃 🕺 🚶 🏃 🧍 🧎 👫 👬 👭 💏 💑 👪 🗣 👤 👥',
++  ),
++  (
++    '❤️',
++    '❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 💟 💯 💢 💥 💫 💦 💨 💬 💭 💤 ✨ ⭐ '
++        '🌟 🔥 ❗ ❓ ‼️ ✅ ❌ ⭕ 🚫 ⚠️ ♻️ ☑️ ✔️ ➕ ➖ ➗ ✖️ ♾️ 🔴 🟠 🟡 🟢 🔵 🟣 ⚫ ⚪ 🟤',
++  ),
++  (
++    '🐶',
++    '🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🙈 🙉 🙊 🐔 🐧 🐦 🐤 🦆 🦅 🦉 🦇 🐺 🐴 🦄 🐝 '
++        '🐛 🦋 🐌 🐞 🐜 🕷 🐢 🐍 🦎 🦖 🐙 🦑 🦐 🦀 🐡 🐠 🐟 🐬 🐳 🦈 🐊 🐘 🦒 🐕 🐈 🌵 🎄 🌲 🌳 🌴 '
++        '🌱 🌿 🍀 🍁 🍂 🍄 💐 🌷 🌹 🥀 🌺 🌸 🌼 🌻 🌞 🌙 ⭐ ☁️ ⛅ 🌧 ⛈ ❄️ ☃️ 🌈 🌊',
++  ),
++  (
++    '🍔',
++    '🍏 🍎 🍐 🍊 🍋 🍌 🍉 🍇 🍓 🍒 🍑 🥭 🍍 🥥 🥝 🍅 🥑 🥦 🥕 🌽 🌶 🥔 🥐 🍞 🧀 🥚 🍳 🥞 🥓 🍗 '
++        '🍖 🌭 🍔 🍟 🍕 🥪 🌮 🌯 🥗 🍝 🍜 🍲 🍛 🍣 🍱 🥟 🍤 🍙 🍚 🍦 🍩 🍪 🎂 🍰 🧁 🍫 🍬 🍭 ☕ 🍵 '
++        '🧋 🥤 🍺 🍷 🍹 🍾',
++  ),
++  (
++    '🚗',
++    '🚗 🚕 🚙 🚌 🏎 🚓 🚑 🚒 🚐 🚚 🚛 🚜 🛴 🚲 🛵 🏍 🚨 🚃 🚄 🚇 🚉 ✈️ 🛫 🛬 🚀 🛸 🚁 ⛵ 🚤 🚢 '
++        '⚓ ⛽ 🚧 🚦 🗺 🗽 🗼 🏰 🎡 🎢 🏖 🏝 🌋 ⛰ 🏕 🏠 🏢 🏥 🏦 🏨 🏫 🌁 🌃 🌆 🌉 ⚽ 🏀 🏈 ⚾ 🎾 '
++        '🎮 🕹 🎲 🎯 🎳 🎸 🎹 🎤 🎧 🎬 🎨 🏆 🥇',
++  ),
++  (
++    '💡',
++    '⌚ 📱 💻 ⌨️ 🖥 🖨 🖱 💾 💿 📷 📸 🎥 📞 📺 📻 ⏰ ⏳ 🔋 🔌 💡 🔦 💸 💵 💳 💎 🔧 🔨 🔩 ⚙️ 🧲 '
++        '💣 🔪 🛡 🔮 🔭 🔬 💊 💉 🧬 🧹 🧺 🚽 🛁 🔑 🚪 🛏 🎁 🎈 🎉 🎊 ✉️ 📦 📜 📄 📊 📅 📌 📎 ✂️ 📝 '
++        '✏️ 🔍 🔒 🔓 📚 🔖 🔔 🎵 🎶 ▶️ ⏸ ⏹ ⏭ 🔁 🔀',
++  ),
++];
++
++/// More to type with a long press on keys that are not letters.
++const oskMoreSymbols = <String, List<String>>{
++  '.': ['?', '!', ',', '-', "'", ':', ';', '/', '@'],
++  ',': ['"', ';', ':', '(', ')'],
++  '1': ['¹', '½', '⅓', '¼', '⅛'],
++  '2': ['²', '⅔', '⅖'],
++  '3': ['³', '¾', '⅜', '⅗'],
++  '4': ['⁴', '⅘'],
++  '5': ['⁵', '⅝', '⅚'],
++  '6': ['⁶'],
++  '7': ['⁷', '⅞'],
++  '8': ['⁸'],
++  '9': ['⁹'],
++  '0': ['⁰', '°', '∅', 'ⁿ'],
++  r'$': ['€', '£', '¥', '₹', '¢', '₱'],
++  '-': ['–', '—', '_', '·'],
++  '+': ['±'],
++  '*': ['★', '×', '†', '•'],
++  '"': ['“', '”', '„', '«', '»'],
++  "'": ['‘', '’', '‚', '‹', '›'],
++  '!': ['¡'],
++  '?': ['¿', '‽'],
++  '=': ['≠', '≈', '∞'],
++  '<': ['≤', '‹', '«'],
++  '>': ['≥', '›', '»'],
++  '%': ['‰', '℅'],
++  '#': ['№'],
++  '/': [r'\\', '÷'],
++  '&': ['§', '¶'],
++  '^': ['↑', '↓', '←', '→'],
++};
+diff --git a/plugins/denial_desktop/lib/src/widgets/osk/osk_words.dart b/plugins/denial_desktop/lib/src/widgets/osk/osk_words.dart
+new file mode 100644
+index 0000000..a7eee33
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/widgets/osk/osk_words.dart
+@@ -0,0 +1,130 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter/foundation.dart';
++
++/// The user's own words and the texts their shortcuts stand for. The words
++/// are offered while typing and never corrected.
++@immutable
++class OskWords {
++  const OskWords({this.words = const [], this.shortcuts = const {}});
++
++  /// Newest first, written the way they are to appear.
++  final List<String> words;
++
++  /// Lower case shortcut to its text.
++  final Map<String, String> shortcuts;
++
++  static const _limit = 1000;
++
++  /// The own word that [typed] is, in its own capitals.
++  String? own(String typed) {
++    final lower = typed.toLowerCase();
++    for (final word in words) {
++      if (word.toLowerCase() == lower) return word;
++    }
++    return null;
++  }
++
++  /// What to offer for [typed]: its shortcut's text, then own words that
++  /// start with it.
++  List<String> offers(String typed) {
++    if (typed.isEmpty) return const [];
++    final lower = typed.toLowerCase();
++    return [
++      ?shortcuts[lower],
++      if (typed.length > 1)
++        for (final word in words)
++          if (word.length > typed.length &&
++              word.toLowerCase().startsWith(lower))
++            word,
++    ].take(2).toList(growable: false);
++  }
++
++  OskWords withWord(String word) => OskWords(
++    words: [
++      word,
++      for (final other in words)
++        if (other.toLowerCase() != word.toLowerCase()) other,
++    ].take(_limit).toList(growable: false),
++    shortcuts: shortcuts,
++  );
++
++  OskWords withShortcut(String shortcut, String text) => OskWords(
++    words: words,
++    shortcuts: {...shortcuts, shortcut.toLowerCase(): text},
++  );
++
++  OskWords withoutWord(String word) => OskWords(
++    words: [
++      for (final other in words)
++        if (other != word) other,
++    ],
++    shortcuts: shortcuts,
++  );
++
++  OskWords withoutShortcut(String shortcut) => OskWords(
++    words: words,
++    shortcuts: {...shortcuts}..remove(shortcut),
++  );
++
++  Map<String, Object?> toJson() => {'words': words, 'shortcuts': shortcuts};
++
++  static OskWords fromJson(Object? json) {
++    if (json is! Map<String, Object?>) return const OskWords();
++    return OskWords(
++      words: switch (json['words']) {
++        final List<Object?> words => [
++          ...words.whereType<String>().where((word) => word.isNotEmpty),
++        ],
++        _ => const [],
++      },
++      shortcuts: switch (json['shortcuts']) {
++        final Map<String, Object?> all => {
++          for (final MapEntry(:key, :value) in all.entries)
++            if (value is String && value.isNotEmpty) key.toLowerCase(): value,
++        },
++        _ => const {},
++      },
++    );
++  }
++}
++
++/// The user's words. Changing them saves them.
++final oskWords = OskWordsNotifier();
++
++class OskWordsNotifier extends ValueNotifier<OskWords> {
++  OskWordsNotifier() : super(const OskWords()) {
++    try {
++      value = OskWords.fromJson(jsonDecode(_file.readAsStringSync()));
++    } on Object {
++      // No file yet, or a damaged one: no words.
++    }
++  }
++
++  Timer? _save;
++
++  static File get _file {
++    final home = Platform.environment['HOME'] ?? '/';
++    final config = Platform.environment['XDG_CONFIG_HOME'];
++    final base = config == null || config.isEmpty ? '$home/.config' : config;
++    return File('$base/denial/keyboard-words.json');
++  }
++
++  void change(OskWords words) {
++    value = words;
++    _save?.cancel();
++    _save = Timer(const Duration(milliseconds: 400), () async {
++      try {
++        final file = _file;
++        await file.parent.create(recursive: true);
++        final next = File('${file.path}.new');
++        await next.writeAsString(jsonEncode(words.toJson()), flush: true);
++        await next.rename(file.path);
++      } on FileSystemException {
++        // The words still hold until the shell restarts.
++      }
++    });
++  }
++}
+diff --git a/plugins/denial_desktop/lib/src/widgets/osk/shell_osk_host.dart b/plugins/denial_desktop/lib/src/widgets/osk/shell_osk_host.dart
+index a17b4ca..ec13e46 100644
+--- a/plugins/denial_desktop/lib/src/widgets/osk/shell_osk_host.dart
++++ b/plugins/denial_desktop/lib/src/widgets/osk/shell_osk_host.dart
+@@ -18,7 +18,9 @@ import '../../state/reference_shell_profile.dart';
+ import '../input_deck/input_deck_touchpad.dart';
+ import '../../features/mobile/mobile_selection_overlay_layer.dart'
+     show mobileSelectionOverlayVisibleProvider;
++import '../../desktop/settings_application.dart' show launchDenialSettings;
+ import 'osk_layouts.dart';
++import 'osk_pages.dart' show OskEdit;
+ import 'shell_osk_panel.dart';
+ 
+ /// Connects [ShellOskPanel] to the compositor bridge, haptics, active layout,
+@@ -214,6 +216,35 @@ class _ShellOskHostState extends ConsumerState<ShellOskHost> {
+                 _pastedClipboardRevision = clipboardRevision;
+               });
+             },
++      clipboardEntries: [
++        if (clipboardSnapshot != null && !clipboardSnapshot.locked)
++          for (final entry in clipboardSnapshot.entries)
++            if (entry.kind == ClipboardHistoryContentKind.text)
++              (entry.id, entry.preview.trim()),
++      ],
++      onPasteEntry: (id) async {
++        if (vibrate) haptics.tick();
++        final history = ref.read(clipboardHistoryProvider.notifier);
++        if (await history.activate(id)) activeBridge.sendKeyboardPaste();
++      },
++      onSettings: widget.presentation == ShellOskPresentation.sheet
++          ? () {
++              shell.dismissEdgePanel();
++              launchDenialSettings(ref, page: 'keyboard');
++            }
++          : null,
++      onHide: shell.dismissEdgePanel,
++      onEditKey: (key, {shift = false}) {
++        if (shift) activeBridge.pressKeyboardKey('Shift');
++        activeBridge.sendKeyboardKey(key);
++        if (shift) activeBridge.releaseKeyboardKey('Shift');
++      },
++      onEdit: (edit) => switch (edit) {
++        OskEdit.selectAll => activeBridge.sendKeyboardSelectAll(),
++        OskEdit.copy => activeBridge.sendKeyboardCopy(),
++        OskEdit.cut => activeBridge.sendKeyboardCut(),
++        OskEdit.paste => activeBridge.sendKeyboardPaste(),
++      },
+       inputMethodPanels: activeBridge.inputMethodPanels,
+       inputMethodPanel: activeBridge.currentInputMethodPanel,
+       onInputMethod: activeBridge.switchInputMethod,
+diff --git a/plugins/denial_desktop/lib/src/widgets/osk/shell_osk_panel.dart b/plugins/denial_desktop/lib/src/widgets/osk/shell_osk_panel.dart
+index b36c112..c52f61f 100644
+--- a/plugins/denial_desktop/lib/src/widgets/osk/shell_osk_panel.dart
++++ b/plugins/denial_desktop/lib/src/widgets/osk/shell_osk_panel.dart
+@@ -17,6 +17,10 @@ import 'package:denial_flutter_sdk/tokens.dart';
+ import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
+ import 'package:denial_desktop/src/widgets/osk/osk_denial_mark.dart';
+ import 'package:denial_desktop/src/widgets/osk/osk_layouts.dart';
++import 'package:denial_desktop/src/widgets/osk/osk_look.dart';
++import 'package:denial_desktop/src/widgets/osk/osk_pages.dart';
++import 'package:denial_desktop/src/widgets/osk/osk_symbols.dart';
++import 'package:denial_desktop/src/widgets/osk/osk_words.dart';
+ 
+ enum ShellOskKeyAction { text, key, space, backspace, enter, replace }
+ 
+@@ -192,6 +196,12 @@ class ShellOskPanel extends StatefulWidget {
+     this.onSwipe,
+     this.clipboardPreview,
+     this.onPasteClipboard,
++    this.clipboardEntries = const [],
++    this.onPasteEntry,
++    this.onSettings,
++    this.onHide,
++    this.onEditKey,
++    this.onEdit,
+     this.inputMethodPanels,
+     this.onCandidate,
+     this.onCandidatePage,
+@@ -262,6 +272,20 @@ class ShellOskPanel extends StatefulWidget {
+   final String? clipboardPreview;
+   final VoidCallback? onPasteClipboard;
+ 
++  /// Copied texts by id, newest first, for the clipboard page.
++  final List<(int, String)> clipboardEntries;
++  final ValueChanged<int>? onPasteEntry;
++
++  /// Opens the keyboard's settings.
++  final VoidCallback? onSettings;
++
++  /// A key and a command of the editing page.
++  final void Function(String key, {bool shift})? onEditKey;
++  final ValueChanged<OskEdit>? onEdit;
++
++  /// Closes the keyboard: the arrow at the sheet's bottom left.
++  final VoidCallback? onHide;
++
+   /// An input method's candidates while it composes: the strip shows them
+   /// in place of suggestions, and [onCandidate] picks one by its index.
+   /// [onCandidatePage] turns forward with true.
+@@ -341,6 +365,10 @@ class _Touch {
+   bool repeated = false;
+   Timer? longPress;
+ 
++  /// Where the last step of a slide on Space or Backspace ended.
++  double? slideX;
++  bool flicked = false;
++
+   /// Accented letters a long press opened, and the one under the finger.
+   List<String>? accents;
+   int accent = 0;
+@@ -394,7 +422,8 @@ const _punctuation = '.,!?;:';
+ 
+ class _ShellOskPanelState extends State<ShellOskPanel> {
+   static const _shiftDoubleTap = Duration(milliseconds: 350);
+-  static const _longPress = Duration(milliseconds: 450);
++  Duration get _longPress =>
++      Duration(milliseconds: _sheet ? oskLook.value.hold : 450);
+   static const _repeatDelay = Duration(milliseconds: 400);
+   static const _repeatInterval = Duration(milliseconds: 55);
+   static const _editorSyncGrace = Duration(milliseconds: 200);
+@@ -416,6 +445,10 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+   bool _visible = true;
+ 
+   _OskLayer _layer = _OskLayer.letters;
++  OskPage _page = OskPage.keys;
++
++  /// The tools show although there are suggestions.
++  bool _toolsOpen = false;
+   _Shift _shift = _Shift.off;
+ 
+   /// Shift was set by automatic capitals, which may also clear it.
+@@ -468,6 +501,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+   _SwipedWord? _swiped;
+   bool _autoSpace = false;
+   final _lastOskEdit = Stopwatch();
++  final _lastSpace = Stopwatch();
+   int? _pendingSwipeSerial;
+   _Shift _pendingSwipeShift = _Shift.off;
+ 
+@@ -481,8 +515,11 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+     _inputSubscription = widget.textInputStates?.listen(_handleInput);
+     _listenPredictions();
+     _listenCandidates();
++    oskLook.addListener(_lookChanged);
+   }
+ 
++  void _lookChanged() => setState(() {});
++
+   void _listenCandidates() {
+     _candidates.value = widget.inputMethodPanel;
+     _candidateSubscription = widget.inputMethodPanels?.listen((panel) {
+@@ -574,6 +611,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+ 
+   @override
+   void dispose() {
++    oskLook.removeListener(_lookChanged);
+     unawaited(_inputSubscription?.cancel());
+     unawaited(_predictionSubscription?.cancel());
+     unawaited(_candidateSubscription?.cancel());
+@@ -747,7 +785,8 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+ 
+   bool get _wantsCapital {
+     final mode = _autoCapitals;
+-    if (mode == _AutoCapitals.none || _layer != _OskLayer.letters) {
++    if (mode == _AutoCapitals.none ||
++        _sheet && !oskLook.value.has(OskOption.capitals) || _layer != _OskLayer.letters) {
+       return false;
+     }
+     if (_typed.isEmpty) return _typedFromStart;
+@@ -849,6 +888,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+   bool get _autocorrects {
+     final input = _input;
+     if (!widget.autocorrect ||
++        _sheet && !oskLook.value.has(OskOption.autocorrect) ||
+         !_predicts ||
+         input!.contentPurpose == _ContentType.purposeName) {
+       return false;
+@@ -909,6 +949,16 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+     return !' \n\t([{"\'/-'.contains(last);
+   }
+ 
++  /// What [word] is to become: an own word only gets its own capitals, all
++  /// others follow the prediction.
++  String? _correctionOf(String word) {
++    final words = oskWords.value;
++    if (words.shortcuts.containsKey(word.toLowerCase())) return null;
++    final own = words.own(word);
++    if (own == null) return _prediction?.correction;
++    return own == word || word != word.toLowerCase() ? null : own;
++  }
++
+   void _handlePrediction(DenialTextPrediction prediction) {
+     final nextLanguages = prediction.languages.toSet();
+     final languagesChanged = !setEquals(_languages, nextLanguages);
+@@ -964,15 +1014,17 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+       return;
+     }
+     _prediction = prediction;
+-    final correction = prediction.correction;
++    final correction = _correctionOf(word);
++    final offers = oskWords.value.offers(word);
+     final rejected = _rejectedCorrections.contains(word.toLowerCase());
+     final committed = _autocorrects && !rejected ? correction : null;
+     _strip.value = _StripSuggestions(
+-      words: [
++      words: {
+         committed ?? word,
++        ...offers,
+         if (committed != null) word else ?correction,
+         ...prediction.suggestions,
+-      ].take(3).toList(growable: false),
++      }.take(3).toList(growable: false),
+       autoCommit: committed != null,
+     );
+   }
+@@ -983,7 +1035,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+   /// as it is; it may submit.
+   _Autocorrection? _correctWord(String separator) {
+     final word = _word;
+-    final correction = _prediction?.correction;
++    final correction = _correctionOf(word);
+     if (!_autocorrects ||
+         separator == '\n' ||
+         correction == null ||
+@@ -1022,6 +1074,15 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+     _update(() {
+       if (choice == word) {
+         _rejectedCorrections.add(word.toLowerCase());
++        // The word as typed was wanted: an unknown one, or one that would
++        // have been corrected.
++        final prediction = _prediction;
++        if (word.length > 1 &&
++            prediction != null &&
++            oskWords.value.own(word) == null &&
++            (prediction.correction != null || prediction.suggestions.isEmpty)) {
++          oskWords.change(oskWords.value.withWord(word));
++        }
+         widget.onKey?.call(const ShellOskKeyIntent.space());
+       } else {
+         widget.onKey?.call(ShellOskKeyIntent.replace(word, '$choice '));
+@@ -1039,8 +1100,17 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+   /// The layout's own accents first, then those of the languages
+   /// predictions are installed for.
+   List<String> _accentsFor(_OskKeySpec spec) {
+-    if (!spec.isLetter) return const [];
++    if (!spec.isLetter) {
++      if (spec.control != null || !_sheet) return const [];
++      // The comma leads to the keyboard's own settings, as on other phones.
++      if (spec.value == ',' && _layer == _OskLayer.letters) {
++        return const [_settingsGlyph, _handGlyph];
++      }
++      return oskMoreSymbols[spec.value] ?? const [];
++    }
+     return {
++      if (_sheet && oskLook.value.has(OskOption.symbolHints))
++        ?oskLetterSymbols[spec.value],
+       for (final language in {_layout.language, ..._languages})
+         ...?oskAccents[language]?[spec.value],
+     }.toList(growable: false);
+@@ -1089,7 +1159,10 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+     _touches[pointer] = touch;
+     widget.onKeyDown?.call();
+     _pressed.press(key.spec);
+-    _popup.value = widget.showKeyPopup && key.spec.showsPopup
++    _popup.value =
++        widget.showKeyPopup &&
++            key.spec.showsPopup &&
++            (!_sheet || oskLook.value.has(OskOption.popup))
+         ? _Bubble(key)
+         : null;
+     if (!_superArmed && _accentsFor(key.spec).isNotEmpty) {
+@@ -1148,9 +1221,11 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+       }
+       return;
+     }
++    if (_slide(touch, position, geometry)) return;
+     if (touch.done) return;
+     if (path != null &&
+         touch.accents == null &&
++        !_flicks(touch, position, geometry) &&
+         (position - path.first.position).distance >=
+             geometry.pitch * _swipeStart) {
+       _startSwipe(touch);
+@@ -1173,6 +1248,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+     }
+     touch.position = position;
+     if (touch.key.hit.inflate(geometry.slideMargin).contains(position)) return;
++    if (_flicks(touch, position, geometry)) return;
+     final next = geometry.keyAt(position);
+     if (next == null || next.spec == touch.key.spec) return;
+     // The finger slid to another key: it types that one instead.
+@@ -1189,6 +1265,53 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+     }
+   }
+ 
++  /// Sliding on the space bar moves the cursor; sliding left from Backspace
++  /// deletes words.
++  bool _slide(_Touch touch, Offset position, _OskGeometry geometry) {
++    final control = touch.key.spec.control;
++    final space = control == _OskControl.space;
++    if (!_sheet ||
++        (!space && control != _OskControl.backspace) ||
++        !oskLook.value.has(
++          space ? OskOption.spaceCursor : OskOption.glideDelete,
++        ) ||
++        _ctrlArmed ||
++        _altArmed ||
++        _superArmed) {
++      return false;
++    }
++    final from = touch.slideX;
++    final x = position.dx;
++    if (from == null) {
++      final moved = x - touch.position.dx;
++      if (space
++          ? moved.abs() < geometry.pitch * 0.6
++          : moved > -geometry.pitch * 0.8) {
++        return !space;
++      }
++      touch.slideX = x;
++      touch.done = true;
++      touch.longPress?.cancel();
++      _repeat?.cancel();
++      if (space) return true;
++    }
++    final step = geometry.pitch * (space ? 0.32 : 0.75);
++    var at = touch.slideX!;
++    if (from == null) at += step;
++    while ((x - at).abs() >= step) {
++      final right = x > at;
++      at += right ? step : -step;
++      widget.onSwipeKey?.call();
++      if (space) {
++        _sendCursorKey(ShellOskKeyIntent.key(right ? 'Right' : 'Left'));
++      } else if (!right) {
++        _sendCursorKey(const ShellOskKeyIntent.backspace(ctrl: true));
++      }
++    }
++    touch.slideX = at;
++    return true;
++  }
++
+   /// The finger swipes from here on: its key does not type, and the trail
+   /// starts where it landed.
+   void _startSwipe(_Touch touch) {
+@@ -1243,6 +1366,15 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+     );
+   }
+ 
++  /// Stand in the comma's menu for the settings and one-handed typing.
++  static const _settingsGlyph = '⚙';
++  static const _handGlyph = '⇥';
++
++  void _toggleOneHanded() {
++    final look = oskLook.value;
++    oskLook.change(look.copyWith(side: look.side == 0 ? 1 : 0));
++  }
++
+   void _openAccents(_Touch touch) {
+     touch.longPress = null;
+     final accents = _accentsFor(touch.key.spec);
+@@ -1253,6 +1385,25 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+     _popup.value = _Bubble(touch.key, accents, 0);
+   }
+ 
++  /// Whether the finger pulled its key straight down, for the key's symbol.
++  bool _flicks(_Touch touch, Offset position, _OskGeometry geometry) {
++    final moved = position - touch.position;
++    return touch.flicked =
++        _sheet &&
++        oskLook.value.has(OskOption.flick) &&
++        touch.accents == null &&
++        oskLetterSymbols.containsKey(touch.key.spec.value) &&
++        moved.dy > geometry.rowPitch * 0.35 &&
++        moved.dx.abs() < moved.dy * 0.5;
++  }
++
++  void _flick(_Touch touch) {
++    final symbol = oskLetterSymbols[touch.key.spec.value];
++    if (!touch.flicked || touch.accents != null || symbol == null) return;
++    touch.accents = [symbol];
++    touch.accent = 0;
++  }
++
+   void _touchUp(int pointer) {
+     final touch = _touches.remove(pointer);
+     if (touch == null) return;
+@@ -1261,6 +1412,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+       widget.onKeyDown?.call();
+       _sendSwipe(touch.path!);
+     } else if (!touch.done) {
++      _flick(touch);
+       _commit(touch.key.spec, touch: touch);
+     } else if (touch.repeated) {
+       widget.onKeyDown?.call();
+@@ -1334,6 +1486,14 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+       return;
+     }
+     final accent = touch == null ? null : touch.accents?[touch.accent];
++    if (accent == _settingsGlyph) {
++      _showPage(OskPage.options);
++      return;
++    }
++    if (accent == _handGlyph) {
++      _toggleOneHanded();
++      return;
++    }
+     final text = accent == null
+         ? spec.outputText(capital: capital)
+         : capital
+@@ -1352,7 +1512,14 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+       return;
+     }
+     if (text.isNotEmpty && _separators.contains(text)) {
++      final spaced =
++          _sheet &&
++          oskLook.value.has(OskOption.punctuationSpace) &&
++          !_isNumericEditor &&
++          _punctuation.contains(text) &&
++          _word.length > 1;
+       _sendSeparator(ShellOskKeyIntent.text(text), text, key: spec);
++      if (spaced) _sendSeparator(const ShellOskKeyIntent.text(' '), ' ');
+       return;
+     }
+     _noteOskEdit();
+@@ -1368,6 +1535,13 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+       }
+       _remember(text);
+       _releaseShift(spec);
++      if (_sheet &&
++          text == "'" &&
++          _layer != _OskLayer.letters &&
++          !_isNumericEditor &&
++          oskLook.value.has(OskOption.apostrophe)) {
++        _layer = _OskLayer.letters;
++      }
+     });
+   }
+ 
+@@ -1453,9 +1627,26 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+         _sendCursorKey(_modifiedKey('Right'));
+       case _OskControl.language:
+         _onNextLayout?.call();
++      case _OskControl.emoji:
++        _showPage(OskPage.emoji);
+     }
+   }
+ 
++  void _showPage(OskPage page) {
++    _releaseAll();
++    setState(() {
++      _page = _page == page ? OskPage.keys : page;
++      _toolsOpen = false;
++    });
++  }
++
++  void _sendEmoji(String emoji) {
++    widget.onKeyDown?.call();
++    _noteOskEdit();
++    widget.onKey?.call(ShellOskKeyIntent.text(emoji));
++    _update(() => _remember(emoji));
++  }
++
+   ShellOskKeyIntent _modifiedKey(String key) => ShellOskKeyIntent.key(
+     key,
+     ctrl: _ctrlArmed,
+@@ -1603,6 +1794,29 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+       );
+       return;
+     }
++    // Two spaces quickly after a word end the sentence.
++    if (intent.action == ShellOskKeyAction.space) {
++      final quick =
++          _lastSpace.isRunning &&
++          _lastSpace.elapsed < const Duration(milliseconds: 600);
++      _lastSpace
++        ..reset()
++        ..start();
++      final typed = _typed;
++      if (_sheet &&
++          oskLook.value.has(OskOption.doubleSpace) &&
++          quick &&
++          !_isNumericEditor &&
++          typed.length > 1 &&
++          typed.endsWith(' ') &&
++          !(_separators + _punctuation).contains(typed[typed.length - 2])) {
++        _lastSpace.stop();
++        _noteOskEdit();
++        widget.onKey?.call(const ShellOskKeyIntent.replace(' ', '. '));
++        _update(() => _replaceTyped(' ', '. '));
++        return;
++      }
++    }
+     _OskLayer? nextLayer;
+     if (intent.action == ShellOskKeyAction.space &&
+         _layer != _OskLayer.letters) {
+@@ -1636,14 +1850,15 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+     return widget.layout ?? _usLayout;
+   }
+ 
+-  (OskLetterLayout, bool)? _lettersFor;
++  (OskLetterLayout, bool, bool, Set<OskOption>)? _lettersFor;
++  bool get _sheet => widget.presentation == ShellOskPresentation.sheet;
+   List<_OskRowData> _letters = const [];
+ 
+   List<_OskRowData> get _letterRows {
+-    final key = (_layout, _onNextLayout != null);
++    final key = (_layout, _onNextLayout != null, _sheet, oskLook.value.changed);
+     if (_lettersFor != key) {
+       _lettersFor = key;
+-      _letters = _buildLetterRows(_layout, languageKey: key.$2);
++      _letters = _buildLetterRows(_layout, languageKey: key.$2, emoji: key.$3);
+     }
+     return _letters;
+   }
+@@ -1676,8 +1891,17 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+         ReferenceShellMetrics.oskShortcutsAtSides(view, split: widget.split);
+     final shortcutRow = !deck && widget.shortcuts && !atSides && !split;
+     _ctrlOnSymbols = !deck && !atSides && !shortcutRow && !split;
++    final portrait = !deck && !atSides && !split;
++    // Other numbers are on the way there already; the letters keep theirs.
++    final digits =
++        portrait &&
++        oskLook.value.has(OskOption.numberRow) &&
++        _layer != _OskLayer.numbers;
+ 
+-    return LayoutBuilder(
++    final look = oskLook.value;
++    final ink = _ink(context, look);
++
++    final board = LayoutBuilder(
+       builder: (context, constraints) {
+         final compact =
+             constraints.maxWidth < 560 || constraints.maxHeight < 390;
+@@ -1701,7 +1925,10 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+                 horizontalPadding,
+                 suggestions != null && !split ? 2.0 : (compact ? 10.0 : 14.0),
+                 horizontalPadding,
+-                math.max(safeBottom + 6, compact ? 22.0 : 26.0),
++                math.max(
++                  safeBottom + 6,
++                  portrait ? 32.0 : (compact ? 22.0 : 26.0),
++                ),
+               );
+         final keyGap = compact ? 5.0 : 6.0;
+         final rowGap = compact ? 6.0 : 7.0;
+@@ -1736,17 +1963,25 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+           final shortcutSpace = shortcutRow
+               ? ReferenceShellMetrics.oskShortcutRowExtent
+               : 0.0;
++          final digitSpace = digits
++              ? ReferenceShellMetrics.oskNumberRowExtent
++              : 0.0;
+           // Rows always fit the panel, however short a landscape view makes it.
+           rowHeight =
+               ((size.height -
+                           padding.vertical -
+                           shortcutSpace -
++                          digitSpace -
+                           rowGap * (rows.length - 1)) /
+                       (rows.length + (rows.length - 1) * (_tallRow - 1)))
+                   .clamp(0.0, maxRowHeight)
+                   .toDouble();
+-          topRow = shortcutRow ? _shortcutRow : null;
+-          topRowHeight = shortcutSpace - rowGap;
++          topRow = digits
++              ? _deckNumberRow
++              : shortcutRow
++              ? _shortcutRow
++              : null;
++          topRowHeight = (digits ? digitSpace : shortcutSpace) - rowGap;
+         }
+         final ({double keys, double side, double? left})? sides;
+         if (deckSides) {
+@@ -1792,6 +2027,9 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+                 rowHeight: rowHeight,
+                 topRow: topRow,
+                 topRowHeight: topRowHeight,
++                upperRow: digits && shortcutRow ? _shortcutRow : null,
++                upperRowHeight:
++                    ReferenceShellMetrics.oskShortcutRowExtent - rowGap,
+                 sides: sides,
+                 deckSides: deckSides,
+               );
+@@ -1835,6 +2073,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+                               enterAction: _enterAction,
+                               pressed: _pressed.listenableFor(key.spec),
+                               onActivate: () => _commit(key.spec),
++                              look: deck ? null : look,
+                             ),
+                           ),
+                       ],
+@@ -1872,12 +2111,265 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+             ),
+           ),
+         );
+-        if (strip == null || stripRect != null) return keys;
+-        return Column(children: [strip, keys]);
++        Widget board = keys;
++        if (_page != OskPage.keys && !deck) {
++          board = SizedBox.fromSize(size: size, child: _buildPage(ink));
++        } else if (portrait && widget.onHide != null) {
++          board = Stack(
++            children: [
++              keys,
++              Positioned(
++                left: 10,
++                bottom: 0,
++                width: 88,
++                height: padding.bottom - 2,
++                child: Semantics(
++                  button: true,
++                  label: 'Hide keyboard',
++                  child: GestureDetector(
++                    behavior: HitTestBehavior.opaque,
++                    onTap: widget.onHide,
++                    child: Icon(
++                      Icons.keyboard_arrow_down_rounded,
++                      size: 26,
++                      color: ink,
++                    ),
++                  ),
++                ),
++              ),
++            ],
++          );
++        }
++        if (strip == null || stripRect != null) return board;
++        return Column(children: [strip, board]);
+       },
+     );
++    return portrait && look.side != 0 ? _oneHanded(board, look, ink) : board;
++  }
++
++  /// The text copied last, when it is short enough to be known whole.
++  String? get _copied {
++    if (widget.clipboardEntries.isEmpty) return null;
++    final text = widget.clipboardEntries.first.$2.trim();
++    return text.isEmpty || text.length > 80 || text.contains('\n')
++        ? null
++        : text;
++  }
++
++  Widget _buildPage(Color ink) {
++    void keys() => _showPage(OskPage.keys);
++    const bottom = 30.0;
++    return switch (_page) {
++      OskPage.keys => const SizedBox(),
++      OskPage.tools => OskToolsPage(
++        color: ink,
++        tools: _allTools(),
++        bottom: bottom,
++      ),
++      OskPage.editing => OskEditingPage(
++        color: ink,
++        onKey: (key, {shift = false}) {
++          widget.onKeyDown?.call();
++          widget.onEditKey?.call(key, shift: shift);
++          _update(_forgetTyped);
++        },
++        onEdit: (edit) {
++          widget.onKeyDown?.call();
++          widget.onEdit?.call(edit);
++          _update(_forgetTyped);
++        },
++        onKeys: keys,
++        bottom: bottom,
++      ),
++      OskPage.emoji => OskEmojiPage(
++        color: ink,
++        onEmoji: _sendEmoji,
++        onBackspace: () {
++          widget.onKeyDown?.call();
++          _backspace();
++        },
++        onKeys: keys,
++        bottom: bottom,
++      ),
++      OskPage.clipboard => OskClipboardPage(
++        color: ink,
++        entries: widget.clipboardEntries,
++        onPaste: (id) {
++          widget.onPasteEntry?.call(id);
++          _update(_forgetTyped);
++          keys();
++        },
++        onKeys: keys,
++        bottom: bottom,
++      ),
++      OskPage.look => OskLookPage(color: ink, onKeys: keys, bottom: bottom),
++      OskPage.words => OskWordsPage(
++        color: ink,
++        word: _predicts ? _word : '',
++        copied: _copied,
++        onKeys: keys,
++        bottom: bottom,
++      ),
++      OskPage.options => OskOptionsPage(
++        color: ink,
++        onKeys: keys,
++        onSettings: widget.onSettings,
++        bottom: bottom,
++      ),
++    };
+   }
+ 
++  OskTool _pageTool(IconData icon, String label, OskPage page) =>
++      OskTool(icon, label, () => _showPage(page), active: _page == page);
++
++  /// Presses Ctrl with [key]; the page stays, so it can be tapped again.
++  OskTool _keyTool(IconData icon, String label, String key) =>
++      OskTool(icon, label, () {
++        widget.onKeyDown?.call();
++        _sendCursorKey(ShellOskKeyIntent.key(key, ctrl: true));
++      });
++
++  OskTool get _terminalTool => OskTool(
++    Icons.terminal_rounded,
++    'Terminal keys',
++    _toggleShortcuts,
++    active: widget.shortcuts,
++  );
++
++  OskTool get _clipboardTool =>
++      _pageTool(Icons.content_paste_rounded, 'Clipboard', OskPage.clipboard);
++
++  OskTool get _lookTool =>
++      _pageTool(Icons.palette_outlined, 'Theme', OskPage.look);
++
++  OskTool get _optionsTool =>
++      _pageTool(Icons.settings_outlined, 'Preferences', OskPage.options);
++
++  OskTool get _editingTool =>
++      _pageTool(Icons.text_fields_rounded, 'Text editing', OskPage.editing);
++
++  /// The strip's tools.
++  List<OskTool> _tools() => [
++    _page == OskPage.keys
++        ? _pageTool(Icons.grid_view_rounded, 'Tools', OskPage.tools)
++        : OskTool(Icons.close_rounded, 'Close', () => _showPage(OskPage.keys)),
++    _terminalTool,
++    _clipboardTool,
++    _lookTool,
++    _optionsTool,
++    _editingTool,
++  ];
++
++  /// The tool page's.
++  List<OskTool> _allTools() {
++    final look = oskLook.value;
++    return [
++      _lookTool,
++      _pageTool(Icons.emoji_emotions_outlined, 'Emoji', OskPage.emoji),
++      OskTool(Icons.back_hand_outlined, 'One-handed', () {
++        _toggleOneHanded();
++        _showPage(OskPage.keys);
++      }, active: look.side != 0),
++      _editingTool,
++      _clipboardTool,
++      _terminalTool,
++      _optionsTool,
++      _pageTool(Icons.menu_book_rounded, 'Dictionary', OskPage.words),
++      _keyTool(Icons.undo_rounded, 'Undo', 'z'),
++      _keyTool(Icons.redo_rounded, 'Redo', 'y'),
++    ];
++  }
++
++  /// One-handed typing: the keys at one side, and at the other the buttons
++  /// that move them across or make them wide again.
++  Widget _oneHanded(Widget board, OskLook look, Color ink) {
++    Widget button(IconData icon, String label, int side) => Expanded(
++      child: OskToolButton(
++        tool: OskTool(
++          icon,
++          label,
++          () => oskLook.change(look.copyWith(side: side)),
++        ),
++        color: ink,
++      ),
++    );
++    final right = look.side > 0;
++    final buttons = SizedBox(
++      width: 58,
++      child: Column(
++        children: [
++          button(Icons.open_in_full_rounded, 'Full width', 0),
++          button(
++            right ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
++            'Other side',
++            -look.side,
++          ),
++          const SizedBox(height: 40),
++        ],
++      ),
++    );
++    return Row(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: [
++        if (right) buttons,
++        Expanded(child: board),
++        if (!right) buttons,
++      ],
++    );
++  }
++
++  /// The suggestions with a button that shows the tools, or the tools.
++  Widget _withTools(_StripSuggestions strip, Widget words) {
++    final ink = _ink(context, oskLook.value);
++    final paste =
++        widget.clipboardPreview?.isNotEmpty == true &&
++        widget.onPasteClipboard != null;
++    final suggesting = strip.words.isNotEmpty || paste;
++    if (!suggesting || _toolsOpen || _page != OskPage.keys) {
++      return Row(
++        children: [
++          if (suggesting && _page == OskPage.keys)
++            SizedBox(
++              width: 44,
++              child: OskToolButton(
++                tool: OskTool(
++                  Icons.keyboard_arrow_left_rounded,
++                  'Suggestions',
++                  () => setState(() => _toolsOpen = false),
++                ),
++                color: ink,
++              ),
++            ),
++          Expanded(
++            child: OskToolRow(tools: _tools(), color: ink),
++          ),
++        ],
++      );
++    }
++    return Row(
++      children: [
++        SizedBox(
++          width: 48,
++          child: OskToolButton(
++            tool: OskTool(
++              Icons.grid_view_rounded,
++              'Tools',
++              () => setState(() => _toolsOpen = true),
++            ),
++            color: ink,
++          ),
++        ),
++        Expanded(child: words),
++        const SizedBox(width: 48),
++      ],
++    );
++  }
++
++  /// Letters over a picture are white; over the panel they follow the theme.
++  static Color _ink(BuildContext context, OskLook look) => look.picture == null
++      ? context.shellColors.panelText
++      : ShellMediaColors.contrastLight;
++
+   /// The suggestions, or the input method's candidates while it composes:
+   /// above the keys, or between a split board's halves when [narrow].
+   Widget _buildStrip(
+@@ -1906,16 +2398,22 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+             )
+           : ValueListenableBuilder<_StripSuggestions>(
+               valueListenable: suggestions,
+-              builder: (context, stripState, _) => _SuggestionStrip(
+-                words: stripState.words,
+-                autoCommit: stripState.autoCommit,
+-                onSelected: _pickSuggestion,
+-                shortcuts: shortcuts,
+-                onShortcuts: _toggleShortcuts,
+-                narrow: narrow,
+-                clipboardPreview: widget.clipboardPreview,
+-                onPasteClipboard: widget.onPasteClipboard,
+-              ),
++              builder: (context, stripState, _) {
++                final tools = !deck && !narrow && shortcuts != null;
++                final words = _SuggestionStrip(
++                  words: stripState.words,
++                  autoCommit: stripState.autoCommit,
++                  onSelected: _pickSuggestion,
++                  // The tools have the shortcut keys' switch.
++                  shortcuts: tools ? null : shortcuts,
++                  onShortcuts: _toggleShortcuts,
++                  narrow: narrow,
++                  ink: deck ? null : _ink(context, oskLook.value),
++                  clipboardPreview: widget.clipboardPreview,
++                  onPasteClipboard: widget.onPasteClipboard,
++                );
++                return tools ? _withTools(stripState, words) : words;
++              },
+             ),
+     );
+     if (!narrow) strip = SizedBox(height: height, child: strip);
+@@ -2416,6 +2914,8 @@ class _OskGeometry {
+     required double rowHeight,
+     _OskRowData? topRow,
+     double topRowHeight = 0,
++    _OskRowData? upperRow,
++    double upperRowHeight = 0,
+     ({double keys, double side, double? left})? sides,
+     bool deckSides = false,
+   }) {
+@@ -2565,12 +3065,26 @@ class _OskGeometry {
+           keyGap: keyGap,
+           hit: Rect.fromLTRB(
+             deckSides ? leftEdge : 0,
+-            0,
++            upperRow == null ? 0 : topY - rowGap / 2,
+             deckSides ? rightEdge : size.width,
+             topHitBottom,
+           ),
+         ),
+       );
++      if (upperRow != null) {
++        shortcuts.addAll(
++          _placeRow(
++            upperRow.keys,
++            left: padding.left,
++            width: inner,
++            inset: 0,
++            y: topY - rowGap - upperRowHeight,
++            height: upperRowHeight,
++            keyGap: keyGap,
++            hit: Rect.fromLTRB(0, 0, size.width, topY - rowGap / 2),
++          ),
++        );
++      }
+       if (sides != null && deckSides) {
+         shortcuts
+           ..addAll(
+@@ -2725,8 +3239,12 @@ class _OskKeyCap extends StatelessWidget {
+     required this.enterAction,
+     required this.pressed,
+     required this.onActivate,
++    this.look,
+   });
+ 
++  /// The sheet's look; without one the key is the input deck's.
++  final OskLook? look;
++
+   final _OskKeySpec spec;
+   final bool deck;
+   final double keyHeight;
+@@ -2746,6 +3264,8 @@ class _OskKeyCap extends StatelessWidget {
+ 
+   @override
+   Widget build(BuildContext context) {
++    final look = this.look;
++    if (look != null) return _buildFlat(context, look);
+     final control = spec.control;
+     final theme = context.shellTheme;
+     final colors = context.shellColors;
+@@ -2938,6 +3458,150 @@ class _OskKeyCap extends StatelessWidget {
+   }
+ }
+ 
++/// The sheet's keys: letters without a surface, over the panel or a picture.
++extension on _OskKeyCap {
++  Widget _buildFlat(BuildContext context, OskLook look) {
++    final control = spec.control;
++    final theme = context.shellTheme;
++    final accent = theme.accentPalette;
++    final l10n = context.l10n;
++    final ink = _ShellOskPanelState._ink(context, look);
++    final capital = shift != _Shift.off;
++    final selected = spec.isSelected(
++      shift: shift,
++      ctrlArmed: ctrlArmed,
++      altArmed: altArmed,
++      superArmed: superArmed,
++      ctrlOnSymbols: ctrlOnSymbols,
++    );
++    final enter = control == _OskControl.enter;
++    final pill =
++        enter ||
++        control == _OskControl.space ||
++        control == _OskControl.symbols ||
++        control == _OskControl.extraSymbols ||
++        control == _OskControl.letters;
++    final Color surface;
++    final Color content;
++    if (enter) {
++      surface = accent.primary;
++      content = accent.onPrimary;
++    } else if (selected && control != _OskControl.shift) {
++      surface = accent.container;
++      content = accent.onContainer;
++    } else {
++      surface = pill
++          ? ink.withValues(alpha: 0.17)
++          : look.has(OskOption.borders)
++          ? ink.withValues(alpha: 0.11)
++          : ink.withValues(alpha: 0);
++      content = selected ? accent.primary : ink;
++    }
++    final icon = switch (control) {
++      _OskControl.shift => switch (shift) {
++        _Shift.locked => Icons.keyboard_capslock_rounded,
++        _ => Icons.arrow_upward_rounded,
++      },
++      _OskControl.backspace => Icons.backspace_outlined,
++      _OskControl.enter => switch (enterAction) {
++        DenialTextInputEnterAction.search => Icons.search_rounded,
++        DenialTextInputEnterAction.go => Icons.arrow_forward_rounded,
++        DenialTextInputEnterAction.send => Icons.send_rounded,
++        DenialTextInputEnterAction.next => Icons.keyboard_tab_rounded,
++        DenialTextInputEnterAction.done => Icons.check_rounded,
++        DenialTextInputEnterAction.previous => Icons.arrow_back_rounded,
++        DenialTextInputEnterAction.standard ||
++        DenialTextInputEnterAction.newline => Icons.keyboard_return_rounded,
++      },
++      _OskControl.space => null,
++      _ => spec.icon,
++    };
++    final String label = control == _OskControl.space
++        ? spaceLabel ?? ''
++        : icon == null
++        ? spec.labelText(
++            capital: capital,
++            ctrlArmed: ctrlArmed && ctrlOnSymbols,
++            l10n: l10n,
++          )
++        : '';
++    final symbol = control == null && look.has(OskOption.symbolHints)
++        ? oskLetterSymbols[spec.value]
++        : null;
++    final shadows = look.picture == null
++        ? null
++        : const [Shadow(color: Color(0x66000000), blurRadius: 3)];
++    final Widget glyph = icon != null
++        ? Icon(icon, color: content, size: 24, shadows: enter ? null : shadows)
++        : FittedBox(
++            fit: BoxFit.scaleDown,
++            child: Text(
++              label,
++              softWrap: false,
++              style: ShellText.cardTitle.copyWith(
++                color: content,
++                fontSize: control == null
++                    ? 24
++                    : spec.isShortcut
++                    ? 14
++                    : 16,
++                fontWeight: control == null ? FontWeight.w400 : FontWeight.w500,
++                height: 1,
++                shadows: shadows,
++              ),
++            ),
++          );
++    final Widget face = symbol == null
++        ? Center(child: glyph)
++        : Stack(
++            fit: StackFit.expand,
++            children: [
++              Center(child: glyph),
++              Positioned(
++                right: 4,
++                top: 4,
++                child: Text(
++                  symbol,
++                  style: ShellText.cardTitle.copyWith(
++                    color: ink.withValues(alpha: 0.72),
++                    fontSize: 11,
++                    fontWeight: FontWeight.w400,
++                    height: 1,
++                    shadows: shadows,
++                  ),
++                ),
++              ),
++            ],
++          );
++    // The pills are lower than their row, as the letters look.
++    final inset = pill ? math.max(0.0, (keyHeight - 44) / 2) : 0.0;
++    return Semantics(
++      button: true,
++      selected: selected,
++      label: spec.semanticLabel(shift: shift, l10n: l10n),
++      onTap: onActivate,
++      child: ValueListenableBuilder<bool>(
++        valueListenable: pressed,
++        child: face,
++        builder: (context, isPressed, child) => Padding(
++          padding: EdgeInsets.symmetric(vertical: inset),
++          child: DecoratedBox(
++            decoration: BoxDecoration(
++              color: isPressed
++                  ? Color.alphaBlend(ink.withValues(alpha: 0.22), surface)
++                  : surface,
++              borderRadius: pill
++                  ? BorderRadius.circular(100)
++                  : theme.borderRadius(12),
++            ),
++            child: child,
++          ),
++        ),
++      ),
++    );
++  }
++}
++
+ enum _OskLabelSize { key, wide, shortcut }
+ 
+ class _OskKeyLabel extends StatelessWidget {
+@@ -3396,10 +4060,13 @@ class _SuggestionStrip extends StatelessWidget {
+     required this.shortcuts,
+     required this.onShortcuts,
+     this.narrow = false,
++    this.ink,
+     this.clipboardPreview,
+     this.onPasteClipboard,
+   });
+ 
++  /// The words' colour, where it is not the panel's.
++  final Color? ink;
+   final List<String> words;
+   final bool autoCommit;
+   final ValueChanged<String>? onSelected;
+@@ -3480,9 +4147,8 @@ class _SuggestionStrip extends StatelessWidget {
+                       softWrap: false,
+                       overflow: narrow ? null : TextOverflow.ellipsis,
+                       style: ShellText.cardTitle.copyWith(
+-                        color: context.shellColors.panelText,
+-                        // The letter keys' label size.
+-                        fontSize: narrow ? 22 : 25,
++                        color: ink ?? context.shellColors.panelText,
++                        fontSize: narrow ? 22 : 20,
+                         fontWeight: index == 1 && autoCommit
+                             ? FontWeight.w600
+                             : FontWeight.w400,
+@@ -3766,6 +4432,7 @@ enum _OskControl {
+   arrowLeft,
+   arrowRight,
+   language,
++  emoji,
+ }
+ 
+ class _OskRowData {
+@@ -3956,6 +4623,7 @@ class _OskKeySpec {
+       _OskControl.arrowLeft => l10n.oskArrowLeft,
+       _OskControl.arrowRight => l10n.oskArrowRight,
+       _OskControl.language => l10n.settingsShortcutActionNextKeyboardLayout,
++      _OskControl.emoji => 'Emoji',
+       null => labelText(
+         capital: shift != _Shift.off,
+         ctrlArmed: false,
+@@ -4044,6 +4712,7 @@ class _OskKeySpec {
+ List<_OskRowData> _buildLetterRows(
+   OskLetterLayout layout, {
+   required bool languageKey,
++  required bool emoji,
+ }) {
+   final rows = layout.keys;
+   final last = rows.length - 1;
+@@ -4077,7 +4746,38 @@ List<_OskRowData> _buildLetterRows(
+         flex: edge,
+       ),
+     ]),
+-    languageKey ? _languageBottomRow : _letterBottomRow,
++    if (emoji)
++      _OskRowData([
++        const _OskKeySpec.control(_OskControl.symbols, flex: 15),
++        if (oskLook.value.has(OskOption.commaKey))
++          const _OskKeySpec.text(',', flex: 9),
++        if (languageKey)
++          const _OskKeySpec.control(
++            _OskControl.language,
++            icon: Icons.language_rounded,
++            flex: 9,
++          ),
++        if (oskLook.value.has(OskOption.emojiKey))
++          const _OskKeySpec.control(
++            _OskControl.emoji,
++            icon: Icons.emoji_emotions_outlined,
++            flex: 10,
++          ),
++        _OskKeySpec.control(
++          _OskControl.space,
++          icon: Icons.space_bar_rounded,
++          flex: languageKey ? 33 : 42,
++        ),
++        if (oskLook.value.has(OskOption.periodKey))
++          const _OskKeySpec.text('.', flex: 9),
++        const _OskKeySpec.control(
++          _OskControl.enter,
++          icon: Icons.keyboard_return_rounded,
++          flex: 15,
++        ),
++      ])
++    else
++      languageKey ? _languageBottomRow : _letterBottomRow,
+   ];
+ }
+ 
+diff --git a/plugins/denial_desktop/lib/src/widgets/overview/app_deck_layer.dart b/plugins/denial_desktop/lib/src/widgets/overview/app_deck_layer.dart
+index 98fdcb9..b7f2005 100644
+--- a/plugins/denial_desktop/lib/src/widgets/overview/app_deck_layer.dart
++++ b/plugins/denial_desktop/lib/src/widgets/overview/app_deck_layer.dart
+@@ -1,3 +1,4 @@
++import 'package:denial_desktop/src/features/mobile/phone_window_rect.dart';
+ import 'package:denial_desktop/src/state/app_deck.dart';
+ import 'package:denial_desktop/src/state/mobile_split_state.dart';
+ import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
+@@ -1569,13 +1570,13 @@ class _RecentsDraggedPreviewState extends State<_RecentsDraggedPreview>
+                       child: Stack(
+                         fit: StackFit.expand,
+                         children: [
+-                          WindowContentRect(
++                          PhoneWindowRect(
+                             window: window,
+                             borderRadius: borderRadius,
+                             contentPadding: contentPadding,
+                           ),
+                           for (final child in over)
+-                            WindowContentRect(
++                            PhoneWindowRect(
+                               window: child,
+                               borderRadius: borderRadius,
+                               applyBackdrop: false,
+@@ -1728,13 +1729,13 @@ class _RecentsDropFlightOverlayState extends State<_RecentsDropFlightOverlay>
+                       child: Stack(
+                         fit: StackFit.expand,
+                         children: [
+-                          WindowContentRect(
++                          PhoneWindowRect(
+                             window: window,
+                             borderRadius: borderRadius,
+                             contentPadding: contentPadding,
+                           ),
+                           for (final child in over)
+-                            WindowContentRect(
++                            PhoneWindowRect(
+                               window: child,
+                               borderRadius: borderRadius,
+                               applyBackdrop: false,
+@@ -2032,12 +2033,12 @@ class _DeckCardState extends State<_DeckCard> with TickerProviderStateMixin {
+     final primary = card.primaryWindow;
+     final over = widget.windowsOver[primary.objectId] ?? const <DenialWindow>[];
+     Widget buildStandalone(EdgeInsets contentPadding) => over.isEmpty
+-        ? WindowSurface(window: primary, contentPadding: contentPadding)
++        ? PhoneWindowRect(window: primary, contentPadding: contentPadding)
+         : Stack(
+             fit: StackFit.expand,
+             children: [
+               for (final window in [primary, ...over])
+-                WindowSurface(
++                PhoneWindowRect(
+                   key: ValueKey<int>(window.objectId),
+                   window: window,
+                   // Glass would hide the app beneath.
+diff --git a/plugins/denial_desktop/lib/src/widgets/phone_usb_sheet.dart b/plugins/denial_desktop/lib/src/widgets/phone_usb_sheet.dart
+new file mode 100644
+index 0000000..3dcdbb0
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/widgets/phone_usb_sheet.dart
+@@ -0,0 +1,500 @@
++import 'dart:async';
++
++import 'package:denial_flutter_sdk/input.dart';
++import 'package:denial_flutter_sdk/motion.dart';
++import 'package:denial_flutter_sdk/shell_theme.dart';
++import 'package:denial_flutter_sdk/system_services.dart'
++    show hapticsServiceProvider;
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:material_ui/material_ui.dart';
++
++import '../state/phone_usb.dart';
++import '../state/reference_shell_controller.dart';
++
++/// Rises from the bottom when something is plugged in: who charges, and what
++/// the cable is used for. Waits while the phone is locked.
++class PhoneUsbSheet extends ConsumerStatefulWidget {
++  const PhoneUsbSheet({super.key});
++
++  @override
++  ConsumerState<PhoneUsbSheet> createState() => _PhoneUsbSheetState();
++}
++
++class _PhoneUsbSheetState extends ConsumerState<PhoneUsbSheet>
++    with SingleTickerProviderStateMixin {
++  final _link = PhoneUsbLink();
++  late final AnimationController _rise = AnimationController(
++    vsync: this,
++    duration: Motion.scaled(const Duration(milliseconds: 380)),
++    reverseDuration: Motion.scaled(const Duration(milliseconds: 200)),
++  )..addStatusListener(_settled);
++  int _opens = 0;
++  bool _open = false;
++
++  /// The device last shown, kept while the sheet leaves.
++  PhoneUsbDevice? _shown;
++
++  @override
++  void initState() {
++    super.initState();
++    _link.addListener(_changed);
++  }
++
++  @override
++  void dispose() {
++    _link
++      ..removeListener(_changed)
++      ..dispose();
++    _rise.dispose();
++    super.dispose();
++  }
++
++  void _settled(AnimationStatus status) {
++    if (status == AnimationStatus.dismissed && mounted) setState(() {});
++  }
++
++  void _changed() {
++    if (!mounted) return;
++    final device = _link.device;
++    if (device == null) {
++      _opens = _link.opens;
++      if (_open) return _close();
++    } else if (_link.opens != _opens) {
++      _opens = _link.opens;
++      _open = true;
++      unawaited(_rise.forward());
++    }
++    if (!_open && _rise.isDismissed) return;
++    setState(() => _shown = device ?? _shown);
++  }
++
++  void _close() {
++    setState(() => _open = false);
++    unawaited(_rise.reverse());
++  }
++
++  void _do(List<String> words, PhoneUsbDevice expected) {
++    if (_link.busy) return;
++    ref.read(hapticsServiceProvider).tick();
++    unawaited(_link.order(words, expected));
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final locked = ref.watch(referenceShellProvider.select((s) => s.locked));
++    final device = _shown;
++    if (locked || device == null || (!_open && _rise.isDismissed)) {
++      return const SizedBox.shrink();
++    }
++    final slide = CurvedAnimation(
++      parent: _rise,
++      curve: Curves.easeOutCubic,
++      reverseCurve: Curves.easeInCubic,
++    );
++    return Positioned.fill(
++      child: ShellInputRegion(
++        debugLabel: 'USB menu',
++        active: _open,
++        pointerPolicy: ShellPointerPolicy.fullScene,
++        child: Stack(
++          fit: StackFit.expand,
++          children: [
++            GestureDetector(
++              behavior: HitTestBehavior.opaque,
++              onTap: _open ? _close : null,
++              child: FadeTransition(
++                opacity: _rise,
++                child: const ColoredBox(color: Color(0x80000000)),
++              ),
++            ),
++            Align(
++              alignment: Alignment.bottomCenter,
++              child: SlideTransition(
++                position: Tween(
++                  begin: const Offset(0, 1),
++                  end: Offset.zero,
++                ).animate(slide),
++                child: GestureDetector(
++                  onVerticalDragEnd: (details) {
++                    if ((details.primaryVelocity ?? 0) > 250) _close();
++                  },
++                  child: RepaintBoundary(child: _sheet(context, device)),
++                ),
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++
++  Widget _sheet(BuildContext context, PhoneUsbDevice device) {
++    final theme = context.shellTheme;
++    final phone = device.kind == 'phone';
++    final title = switch (device) {
++      PhoneUsbDevice(:final name) when name.isNotEmpty => name,
++      PhoneUsbDevice(kind: 'phone') => 'Phone connected',
++      PhoneUsbDevice(kind: 'computer') => 'Computer',
++      _ => 'Something is connected',
++    };
++    final other = device.name.isNotEmpty
++        ? device.name
++        : phone
++        ? 'Other phone'
++        : 'Other device';
++    final note = _link.error.isNotEmpty
++        ? _link.error
++        : device.name.isEmpty && device.kind != 'computer'
++        ? 'It didn’t give its name'
++        : 'Connected by cable';
++    final sharing = device.mode == 'share';
++    final modes = [
++      for (final mode in device.modes)
++        if (_words(mode, phone) case final words?) (mode, words.$1, words.$2),
++    ];
++    return Material(
++      color: Color.alphaBlend(
++        theme.colors.textPrimary.withValues(alpha: 0.04),
++        theme.colors.background.withValues(alpha: 1),
++      ),
++      borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
++      clipBehavior: Clip.antiAlias,
++      child: SizedBox(
++        width: double.infinity,
++        child: Padding(
++          padding: const EdgeInsets.fromLTRB(18, 12, 18, 34),
++          child: Column(
++            mainAxisSize: MainAxisSize.min,
++            crossAxisAlignment: CrossAxisAlignment.stretch,
++            children: [
++              Center(
++                child: Container(
++                  width: 36,
++                  height: 4,
++                  margin: const EdgeInsets.only(bottom: 20),
++                  decoration: BoxDecoration(
++                    color: theme.colors.textSecondary.withValues(alpha: 0.5),
++                    borderRadius: BorderRadius.circular(2),
++                  ),
++                ),
++              ),
++              _pad(
++                Text(
++                  title,
++                  maxLines: 1,
++                  overflow: TextOverflow.ellipsis,
++                  style: _text(theme, 24, weight: FontWeight.w600),
++                ),
++              ),
++              const SizedBox(height: 4),
++              _pad(
++                Text(note, style: _text(theme, 14, dim: _link.error.isEmpty)),
++              ),
++              if (device.kind != 'computer') ...[
++                _head(theme, 'Charge'),
++                Row(
++                  children: [
++                    Expanded(
++                      child: _Choice(
++                        icon: Icons.battery_charging_full_rounded,
++                        label: _link.self,
++                        picked: !device.charging,
++                        left: true,
++                        onTap: () => _do(const [
++                          'charge',
++                          'self',
++                        ], device.copyWith(charging: false)),
++                      ),
++                    ),
++                    const SizedBox(width: 4),
++                    Expanded(
++                      child: _Choice(
++                        icon: phone
++                            ? Icons.smartphone_rounded
++                            : Icons.devices_rounded,
++                        label: other,
++                        picked: device.charging,
++                        left: false,
++                        onTap: () => _do(const [
++                          'charge',
++                          'other',
++                        ], device.copyWith(charging: true)),
++                      ),
++                    ),
++                  ],
++                ),
++              ],
++              _head(theme, 'Cable'),
++              for (final (index, (mode, label, icon)) in modes.indexed) ...[
++                if (index > 0) const SizedBox(height: 4),
++                _Line(
++                  icon: icon,
++                  label: label,
++                  picked: device.mode == mode,
++                  first: index == 0,
++                  last: index == modes.length - 1 && !sharing,
++                  onTap: () => _do(['mode', mode], device.copyWith(mode: mode)),
++                ),
++              ],
++              AnimatedSize(
++                duration: Motion.scaled(const Duration(milliseconds: 200)),
++                curve: Curves.easeOutCubic,
++                alignment: Alignment.topCenter,
++                child: sharing
++                    ? Padding(
++                        padding: const EdgeInsets.only(top: 4),
++                        child: _Line(
++                          label: 'Include Tailscale',
++                          last: true,
++                          value: device.tailscale,
++                          onTap: () => _do([
++                            'tailscale',
++                            device.tailscale ? 'off' : 'on',
++                          ], device.copyWith(tailscale: !device.tailscale)),
++                        ),
++                      )
++                    : const SizedBox(width: double.infinity),
++              ),
++              if (device.known)
++                Padding(
++                  padding: const EdgeInsets.only(top: 14),
++                  child: _Line(
++                    label: phone
++                        ? 'Remember for this phone'
++                        : 'Remember for computers',
++                    plain: true,
++                    value: device.remember,
++                    onTap: () => _do([
++                      'remember',
++                      device.remember ? 'off' : 'on',
++                    ], device.copyWith(remember: !device.remember)),
++                  ),
++                ),
++            ],
++          ),
++        ),
++      ),
++    );
++  }
++
++  static (String, IconData)? _words(String mode, bool phone) => switch (mode) {
++    'power' => ('Power only', Icons.power_rounded),
++    'files' when phone => ('Open its files', Icons.folder_open_rounded),
++    'files' => ('Show my files', Icons.folder_open_rounded),
++    'internet' => ('Use its internet', Icons.language_rounded),
++    'share' => ('Share my internet', Icons.wifi_tethering_rounded),
++    _ => null,
++  };
++
++  static Widget _pad(Widget child) =>
++      Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: child);
++
++  static Widget _head(ShellThemeData theme, String text) => Padding(
++    padding: const EdgeInsets.fromLTRB(6, 22, 6, 10),
++    child: Text(
++      text,
++      style: _text(theme, 14, dim: true, weight: FontWeight.w600),
++    ),
++  );
++}
++
++TextStyle _text(
++  ShellThemeData theme,
++  double size, {
++  bool dim = false,
++  FontWeight weight = FontWeight.w400,
++  Color? color,
++}) => theme.text.base.copyWith(
++  fontSize: size,
++  height: 1.25,
++  fontWeight: weight,
++  color: color ?? (dim ? theme.colors.textSecondary : theme.colors.textPrimary),
++);
++
++/// One of the two joined Charge buttons.
++class _Choice extends StatelessWidget {
++  const _Choice({
++    required this.icon,
++    required this.label,
++    required this.picked,
++    required this.left,
++    required this.onTap,
++  });
++
++  final IconData icon;
++  final String label;
++  final bool picked;
++  final bool left;
++  final VoidCallback onTap;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = context.shellTheme;
++    final color = picked
++        ? theme.accentPalette.onPrimary
++        : theme.colors.textPrimary;
++    const round = Radius.circular(29);
++    final inner = Radius.circular(picked ? 29 : 8);
++    return _Plate(
++      picked: picked,
++      height: 58,
++      radius: BorderRadius.horizontal(
++        left: left ? round : inner,
++        right: left ? inner : round,
++      ),
++      onTap: picked ? null : onTap,
++      child: Row(
++        mainAxisAlignment: MainAxisAlignment.center,
++        children: [
++          Icon(icon, size: 24, color: color),
++          const SizedBox(width: 8),
++          Flexible(
++            child: Text(
++              label,
++              maxLines: 1,
++              overflow: TextOverflow.ellipsis,
++              style: _text(
++                theme,
++                16,
++                color: color,
++                weight: picked ? FontWeight.w600 : FontWeight.w400,
++              ),
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++}
++
++/// A line of the menu: a choice with an icon, or a switch.
++class _Line extends StatelessWidget {
++  const _Line({
++    required this.label,
++    required this.onTap,
++    this.icon,
++    this.picked = false,
++    this.first = false,
++    this.last = false,
++    this.plain = false,
++    this.value,
++  });
++
++  final IconData? icon;
++  final String label;
++  final bool picked;
++  final bool first;
++  final bool last;
++
++  /// Without a plate behind it.
++  final bool plain;
++
++  /// What its switch shows; null for a choice.
++  final bool? value;
++  final VoidCallback onTap;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = context.shellTheme;
++    final palette = theme.accentPalette;
++    final color = picked ? palette.onPrimary : theme.colors.textPrimary;
++    return Semantics(
++      toggled: value,
++      selected: value == null ? picked : null,
++      child: _Plate(
++        picked: picked,
++        plain: plain,
++        height: plain ? 48 : 60,
++        radius: picked
++            ? BorderRadius.circular(30)
++            : BorderRadius.vertical(
++                top: Radius.circular(first ? 24 : 8),
++                bottom: Radius.circular(last ? 24 : 8),
++              ),
++        onTap: picked ? null : onTap,
++        child: Row(
++          children: [
++            if (icon case final icon?) ...[
++              Icon(icon, size: 24, color: picked ? color : palette.primary),
++              const SizedBox(width: 16),
++            ] else if (!plain)
++              const SizedBox(width: 40),
++            Expanded(
++              child: Text(
++                label,
++                maxLines: 1,
++                overflow: TextOverflow.ellipsis,
++                style: _text(
++                  theme,
++                  16,
++                  color: color,
++                  weight: picked ? FontWeight.w600 : FontWeight.w400,
++                ),
++              ),
++            ),
++            if (picked) Icon(Icons.check_rounded, size: 24, color: color),
++            if (value case final value?)
++              // The whole line is the button.
++              IgnorePointer(
++                child: ExcludeSemantics(
++                  child: Switch(
++                    value: value,
++                    onChanged: (_) {},
++                    activeThumbColor: palette.onPrimary,
++                    activeTrackColor: palette.primary,
++                    inactiveThumbColor: theme.colors.textSecondary,
++                    inactiveTrackColor: Colors.transparent,
++                  ),
++                ),
++              ),
++          ],
++        ),
++      ),
++    );
++  }
++}
++
++class _Plate extends StatelessWidget {
++  const _Plate({
++    required this.height,
++    required this.radius,
++    required this.child,
++    required this.onTap,
++    this.picked = false,
++    this.plain = false,
++  });
++
++  final double height;
++  final BorderRadius radius;
++  final Widget child;
++  final VoidCallback? onTap;
++  final bool picked;
++  final bool plain;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = context.shellTheme;
++    return AnimatedContainer(
++      duration: Motion.scaled(const Duration(milliseconds: 180)),
++      curve: Curves.easeOutCubic,
++      height: height,
++      clipBehavior: Clip.antiAlias,
++      decoration: BoxDecoration(
++        color: picked
++            ? theme.accentPalette.primary
++            : theme.colors.textPrimary.withValues(alpha: plain ? 0 : 0.08),
++        borderRadius: radius,
++      ),
++      child: Material(
++        type: MaterialType.transparency,
++        child: InkWell(
++          onTap: onTap,
++          child: Padding(
++            padding: EdgeInsets.symmetric(horizontal: plain ? 6 : 18),
++            child: child,
++          ),
++        ),
++      ),
++    );
++  }
++}
+diff --git a/plugins/denial_desktop/lib/src/widgets/screenshot_corner_layer.dart b/plugins/denial_desktop/lib/src/widgets/screenshot_corner_layer.dart
+new file mode 100644
+index 0000000..3c775be
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/widgets/screenshot_corner_layer.dart
+@@ -0,0 +1,196 @@
++import 'dart:async';
++import 'dart:io';
++
++import 'package:denial_flutter_sdk/input.dart';
++import 'package:denial_flutter_sdk/motion.dart';
++import 'package:denial_flutter_sdk/platform.dart';
++import 'package:denial_flutter_sdk/shell_theme.dart';
++import 'package:denial_flutter_sdk/state.dart';
++import 'package:flutter/widgets.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:material_ui/material_ui.dart' show Icons;
++
++import '../state/reference_shell_controller.dart';
++
++/// The newest screenshot, small in the corner for a few seconds: a tap opens
++/// it, its button deletes it and a swipe to the side puts it away.
++class ScreenshotCornerLayer extends ConsumerStatefulWidget {
++  const ScreenshotCornerLayer({super.key});
++
++  @override
++  ConsumerState<ScreenshotCornerLayer> createState() =>
++      _ScreenshotCornerLayerState();
++}
++
++class _ScreenshotCornerLayerState extends ConsumerState<ScreenshotCornerLayer>
++    with SingleTickerProviderStateMixin {
++  static const _shown = Duration(seconds: 6);
++  static const _width = 104.0;
++
++  /// 0 away, 1 in the corner.
++  late final AnimationController _place = AnimationController.unbounded(
++    vsync: this,
++  );
++  late final StreamSubscription<DenialShellActionEvent> _shellActions;
++  StreamSubscription<FileSystemEvent>? _files;
++  Timer? _settle;
++  Timer? _hide;
++  File? _picture;
++  double _drag = 0;
++
++  static Directory get _folder => Directory(
++    '${Platform.environment['HOME']}/Pictures/Screenshots',
++  );
++
++  @override
++  void initState() {
++    super.initState();
++    _shellActions = ref.read(denialBridgeProvider).shellActions.listen((event) {
++      // The next screenshot must not have this one's preview in it for long.
++      if (event.action == DenialShellAction.screenshotCaptured) _away();
++    });
++    unawaited(_watch());
++  }
++
++  Future<void> _watch() async {
++    try {
++      await _folder.create(recursive: true);
++    } on FileSystemException {
++      return;
++    }
++    if (!mounted) return;
++    _files = _folder.watch().listen((event) {
++      if (event is FileSystemDeleteEvent) return;
++      final path = event is FileSystemMoveEvent
++          ? event.destination ?? ''
++          : event.path;
++      if (!path.endsWith('.png')) return;
++      // Writing goes on for a moment after the file is made.
++      _settle?.cancel();
++      _settle = Timer(const Duration(milliseconds: 250), () => _show(path));
++    }, onError: (Object _) {});
++  }
++
++  void _show(String path) {
++    final file = File(path);
++    if (!mounted || !file.existsSync()) return;
++    if (ref.read(referenceShellProvider).lockLayerVisible) return;
++    setState(() {
++      _picture = file;
++      _drag = 0;
++    });
++    springTo(_place, 1, spring: Motion.gentle, telemetryLabel: 'screenshot');
++    _hide?.cancel();
++    _hide = Timer(_shown, _away);
++  }
++
++  void _away() {
++    _hide?.cancel();
++    if (!mounted || _picture == null) return;
++    setState(() => _picture = null);
++    _place.value = 0;
++  }
++
++  void _run(List<String> command) {
++    ref.read(denialBridgeProvider).launchApplication(command);
++    _away();
++  }
++
++  @override
++  void dispose() {
++    _hide?.cancel();
++    _settle?.cancel();
++    unawaited(_files?.cancel());
++    unawaited(_shellActions.cancel());
++    _place.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final picture = _picture;
++    if (picture == null) return const SizedBox.shrink();
++    final screen = MediaQuery.sizeOf(context);
++    final radius = BorderRadius.circular(18);
++    return Align(
++      alignment: Alignment.bottomLeft,
++      child: Padding(
++        padding: const EdgeInsets.only(left: 16, bottom: 44),
++        child: AnimatedBuilder(
++          animation: _place,
++          builder: (context, child) => Transform.translate(
++            offset: Offset((_place.value - 1) * (_width + 40) + _drag, 0),
++            child: child,
++          ),
++          child: ShellInputRegion(
++            debugLabel: 'screenshot corner',
++            child: GestureDetector(
++              behavior: HitTestBehavior.opaque,
++              onTap: () => _run(['xdg-open', picture.path]),
++              onHorizontalDragUpdate: (details) =>
++                  setState(() => _drag += details.delta.dx),
++              onHorizontalDragEnd: (details) {
++                if (_drag.abs() > 30 ||
++                    details.velocity.pixelsPerSecond.dx.abs() > 300) {
++                  _away();
++                } else {
++                  setState(() => _drag = 0);
++                }
++              },
++              child: Container(
++                width: _width,
++                decoration: BoxDecoration(
++                  color: context.shellColors.surfaceContainer,
++                  borderRadius: radius,
++                  boxShadow: const [
++                    BoxShadow(color: Color(0x66000000), blurRadius: 18),
++                  ],
++                ),
++                padding: const EdgeInsets.all(5),
++                child: Column(
++                  mainAxisSize: MainAxisSize.min,
++                  children: [
++                    ClipRRect(
++                      borderRadius: BorderRadius.circular(13),
++                      child: Image.file(
++                        picture,
++                        width: _width - 10,
++                        height:
++                            (_width - 10) *
++                            (screen.height / screen.width).clamp(0.5, 1.8),
++                        cacheWidth:
++                            (_width * MediaQuery.devicePixelRatioOf(context))
++                                .round(),
++                        fit: BoxFit.cover,
++                        alignment: Alignment.topCenter,
++                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
++                      ),
++                    ),
++                    Semantics(
++                      button: true,
++                      label: 'Delete screenshot',
++                      child: GestureDetector(
++                        behavior: HitTestBehavior.opaque,
++                        onTap: () => _run(['gio', 'trash', picture.path]),
++                        child: SizedBox(
++                          height: 40,
++                          child: Center(
++                            child: Icon(
++                              Icons.delete_outline_rounded,
++                              size: 21,
++                              color: context.shellColors.panelText,
++                            ),
++                          ),
++                        ),
++                      ),
++                    ),
++                  ],
++                ),
++              ),
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}

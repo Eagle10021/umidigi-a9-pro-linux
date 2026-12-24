@@ -1,0 +1,4 @@
+#!/bin/sh
+# The terminal needs a UTF-8 language; the session has it set from its next start on
+export LANG="${LANG:-C.UTF-8}"
+exec /usr/bin/foot "$@"

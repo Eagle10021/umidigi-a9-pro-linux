@@ -1,0 +1,107 @@
+#!/usr/bin/python3
+"""Runs an action when the extra side button is pressed once, twice, or held.
+
+The actions are in ~/.config/side-button.conf and are read again at every press."""
+import fcntl, os, pathlib, pwd, select, struct, subprocess, sys, time
+USER = pwd.getpwuid(1000)
+CONF = pathlib.Path(USER.pw_dir) / ".config/side-button.conf"
+KEY, HOLD, AGAIN = 148, 0.5, 0.3                         # KEY_PROG1; seconds
+EVENT = struct.Struct("llHHi")
+DEFAULT = """# What the side button does. Possible actions:
+#   flashlight            switches the flashlight on or off
+#   thermometer           takes a temperature
+#   keys Super+A          presses keys (Super+A opens the app switcher)
+#   run some command      runs a command
+#   nothing
+once = flashlight
+twice = thermometer
+hold = keys Super+A
+"""
+CODES = {"super": 125, "ctrl": 29, "alt": 56, "shift": 42, "tab": 15, "esc": 1, "enter": 28, "space": 57, "print": 99,
+         "up": 103, "down": 108, "left": 105, "right": 106, "volumeup": 115, "volumedown": 114,
+         **{c: n for row, start in (("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44), ("1234567890", 2)) for n, c in enumerate(row, start)}}
+
+
+def keyboard():
+    """A virtual keyboard for the "keys" action."""
+    fd = os.open("/dev/uinput", os.O_WRONLY)
+    fcntl.ioctl(fd, 0x40045564, 1)
+    for code in CODES.values():
+        fcntl.ioctl(fd, 0x40045565, code)
+    os.write(fd, struct.pack("<80sHHHHi", b"side button keys", 6, 1, 1, 1, 0) + bytes(4 * 64 * 4))
+    fcntl.ioctl(fd, 0x5501)
+    return fd
+
+
+def press(fd, names):
+    codes = [CODES[n.strip().lower()] for n in names.split("+")]
+    for value, order in ((1, codes), (0, codes[::-1])):
+        for code in order:
+            os.write(fd, EVENT.pack(0, 0, 1, code, value) + EVENT.pack(0, 0, 0, 0, 0))
+            time.sleep(0.02)
+
+
+def flashlight(want=None):
+    lamps = list(pathlib.Path("/sys/class/leds").glob("*:flash*"))
+    on = any(int((lamp / "brightness").read_text()) for lamp in lamps) if want is None else not want
+    for lamp in lamps:
+        (lamp / "brightness").write_text("0" if on else str(int((lamp / "max_brightness").read_text()) // 2))
+
+
+def run(command):
+    env = {"HOME": USER.pw_dir, "USER": USER.pw_name, "PATH": "/usr/local/bin:/usr/bin:/bin", "XDG_RUNTIME_DIR": f"/run/user/{USER.pw_uid}",
+           "WAYLAND_DISPLAY": next((p.name for p in pathlib.Path(f"/run/user/{USER.pw_uid}").glob("wayland-*") if not p.name.endswith(".lock")), "wayland-1")}
+    subprocess.Popen(command, shell=True, env=env, user=USER.pw_uid, group=USER.pw_gid, extra_groups=os.getgrouplist(USER.pw_name, USER.pw_gid), cwd=USER.pw_dir)
+
+
+def act(kind, keys):
+    if not CONF.exists():
+        CONF.parent.mkdir(exist_ok=True)
+        CONF.write_text(DEFAULT)
+        os.chown(CONF, USER.pw_uid, USER.pw_gid)
+    lines = (line.split("=", 1) for line in CONF.read_text().splitlines() if "=" in line and not line.startswith("#"))
+    action = {k.strip(): v.strip() for k, v in lines}.get(kind, "nothing")
+    print(kind, "->", action, flush=True)
+    word, _, rest = action.partition(" ")
+    if word == "flashlight":
+        flashlight()
+    elif word == "thermometer":
+        run("/usr/local/bin/thermometer")
+    elif word == "keys":
+        press(keys, rest)
+    elif word == "run":
+        run(rest)
+
+
+def button():
+    for name in pathlib.Path("/sys/class/input").glob("event*/device/name"):
+        if name.read_text().strip() == "mtk-kpd" or "keypad" in name.read_text():
+            return os.open(f"/dev/input/{name.parent.parent.name}", os.O_RDONLY)
+    raise SystemExit("side button not found")
+
+
+def main():
+    fd, keys = button(), keyboard()
+    act_later, down, presses = None, False, 0            # time at which a press is decided
+    while True:
+        wait = None if act_later is None else max(0, act_later - time.monotonic())
+        if not select.select([fd], [], [], wait)[0]:
+            act("hold" if down else "twice" if presses > 1 else "once", keys)
+            act_later, presses = None, 0
+            continue
+        for at in range(0, len(data := os.read(fd, EVENT.size * 32)), EVENT.size):
+            _, _, kind, code, value = EVENT.unpack_from(data, at)
+            if (kind, code) != (1, KEY) or value == 2:
+                continue
+            down = value == 1
+            if down:
+                presses += 1
+                act_later = time.monotonic() + HOLD
+            elif act_later is not None:
+                act_later = time.monotonic() + (0 if presses > 1 else AGAIN)
+
+
+if "--flashlight" in sys.argv:
+    flashlight(sys.argv[-1] == "on")
+else:
+    main()

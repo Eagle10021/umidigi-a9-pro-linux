@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Thermometer
+Comment=Measures temperature
+Exec=/usr/local/bin/thermometer-app
+Icon=temperature-symbolic
+Categories=Utility;
+StartupWMClass=local.a9.Thermometer

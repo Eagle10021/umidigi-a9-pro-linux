@@ -1,0 +1,12 @@
+[Unit]
+Description=Pictures on the always-on display
+StartLimitIntervalSec=0
+
+[Service]
+Environment=WAYLAND_DISPLAY=wayland-1
+ExecStart=/usr/local/bin/aod-art
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

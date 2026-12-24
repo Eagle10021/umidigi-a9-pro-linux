@@ -1,0 +1,7 @@
+#!/bin/sh
+# Denial's Settings only draws with Vulkan. Without this it uses the processor (11 pictures a second instead of about 28):
+# the driver for this phone's graphics chip is still experimental and has to be asked for.
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/panfrost_icd.json PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1
+# settings.own is the same program with this phone's battery switches; without it the original starts
+[ -x /usr/lib/denial-apps/settings.own ] && exec /usr/lib/denial-apps/settings.own "$@"
+exec /usr/lib/denial-apps/settings.real "$@"

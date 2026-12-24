@@ -1,0 +1,95 @@
+#!/usr/bin/python3
+"""fastfetch with a picture that fits the terminal: above the text when it is tall, beside it when it is wide.
+
+  fastfetch                       shows it
+  fastfetch picture               lists the pictures in ~/Pictures to pick from
+  fastfetch picture FILE [X Y]    uses FILE; X and Y (0 to 100) are the spot that always stays visible
+Anything else goes to the real fastfetch. What is shown is in ~/.config/fastfetch/config.jsonc."""
+import fcntl, hashlib, json, os, re, struct, sys, termios
+from pathlib import Path
+REAL, HOME = "/usr/bin/fastfetch", Path.home()
+CONFIG = HOME / ".config/fastfetch"; CHOICE = CONFIG / "picture.json"; CACHE = HOME / ".cache/fastfetch-picture"
+KINDS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+
+def choose(args):
+    from PIL import Image
+    if args: file = Path(args[0]).expanduser().resolve()
+    else:
+        found = sorted(p for p in (HOME / "Pictures").rglob("*") if p.suffix.lower() in KINDS and "Screenshots" not in p.parts)
+        if not found: sys.exit("No pictures in ~/Pictures yet.")
+        for n, p in enumerate(found, 1): print(f"{n:3}  {p.relative_to(HOME / 'Pictures')}")
+        try: file = found[int(input("Number: ")) - 1]
+        except (ValueError, IndexError, EOFError, KeyboardInterrupt): sys.exit("Nothing changed.")
+    try:
+        with Image.open(file) as i: i.load()
+    except Exception: sys.exit(f"{file} is not a picture that can be opened. Nothing changed.")
+    try: spot = [min(100, max(0, float(v))) for v in args[1:3]] if len(args) >= 3 else [50, 40]
+    except ValueError: sys.exit("X and Y are numbers from 0 to 100. Nothing changed.")
+    CONFIG.mkdir(parents=True, exist_ok=True)
+    CHOICE.write_text(json.dumps({"file": str(file), "spot": spot}, indent=1) + "\n")
+    print(f"Picture: {file}")
+
+def sixel(im):
+    """The picture as sixel text; what is see-through stays empty."""
+    clear = im.getchannel("A").point(lambda a: 255 if a < 128 else 0)
+    q = im.convert("RGB").quantize(96, dither=1); w, h = q.size; pal = q.getpalette()
+    q.paste(255, mask=clear); data = q.tobytes(); out = [f'\x1bP0;1;0q"1;1;{w};{h}']
+    out += [f"#{c};2;{pal[3*c]*100//255};{pal[3*c+1]*100//255};{pal[3*c+2]*100//255}" for c in range(len(pal) // 3) if c < 96]
+    one = [bytes(1 if i == c else 0 for i in range(256)) for c in range(96)]
+    base = int.from_bytes(b"\x3f" * w, "big"); run = re.compile(r"(.)\1{3,}")
+    for y in range(0, h, 6):
+        rows = [data[k * w:(k + 1) * w] for k in range(y, min(y + 6, h))]
+        for c in sorted(set().union(*rows) - {255}):
+            line = base + sum(int.from_bytes(r.translate(one[c]), "big") << k for k, r in enumerate(rows))
+            out.append(f"#{c}" + run.sub(lambda m: f"!{len(m[0])}{m[1]}", line.to_bytes(w, "big").decode().rstrip("?")) + "$")
+        out.append("-")
+    return "".join(out) + "\x1b\\"
+
+def bright(im):
+    """A strong colour of the picture, light enough for text."""
+    import colorsys
+    small = im.convert("RGB").resize((48, 48)); best = {}
+    for r, g, b in small.get_flattened_data() if hasattr(small, "get_flattened_data") else small.getdata():
+        h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+        if v > .25: best.setdefault(int(h * 18), []).append((s * v, h))
+    top = max(best.values(), key=lambda l: sum(x for x, _ in l), default=[(0, .72)])
+    r, g, b = colorsys.hls_to_rgb(sum(h for _, h in top) / len(top), .78, .85)
+    return f"38;2;{round(r*255)};{round(g*255)};{round(b*255)}"
+
+def show():
+    rows, cols, xp, yp = struct.unpack("4H", fcntl.ioctl(1, termios.TIOCGWINSZ, b"\0" * 8))
+    choice = json.loads(CHOICE.read_text()); file = Path(choice["file"])
+    if not (rows and cols and xp and yp) or not file.is_file(): return []
+    cw, ch = xp / cols, yp / rows; tall = cols < 84; lines = 16
+    if tall:
+        w = cols - 1; h = min(rows - lines - 2, int(w * cw * .75 / ch))
+    else:
+        h = min(rows - 3, lines + 1); w = min(int(h * ch * .95 / cw), int(cols * .42))
+    if h < 5 or w < 10: return []                    # the keyboard is open or the window is tiny: text only
+    pw, ph = int(w * cw), int(h * ch) // 6 * 6
+    key = hashlib.sha1(f"3 {file} {file.stat().st_mtime_ns} {choice['spot']} {pw} {ph}".encode()).hexdigest()
+    made, note = CACHE / f"{key}.six", CACHE / f"{key}.colour"
+    if not made.exists() or not note.exists():
+        print("Fitting the picture to this screen...", end="\r", flush=True)
+        from PIL import Image, ImageDraw
+        with Image.open(file) as i: im = i.convert("RGBA")
+        k = max(pw / im.width, ph / im.height); bw, bh = pw / k, ph / k; fx, fy = (v / 100 for v in choice["spot"])
+        x = min(im.width - bw, max(0, fx * im.width - bw / 2)); y = min(im.height - bh, max(0, fy * im.height - bh / 2))
+        im = im.resize((pw, ph), Image.LANCZOS, (x, y, x + bw, y + bh))
+        round_ = Image.new("L", (pw, ph), 0); ImageDraw.Draw(round_).rounded_rectangle((0, 0, pw - 1, ph - 1), min(pw, ph) // 11, 255)
+        im.putalpha(Image.composite(im.getchannel("A"), Image.new("L", (pw, ph), 0), round_))
+        CACHE.mkdir(parents=True, exist_ok=True)
+        for old in sorted(CACHE.iterdir(), key=lambda p: p.stat().st_mtime)[:-14]: old.unlink()
+        note.write_text(bright(im)); made.write_text(sixel(im))
+        print("\x1b[K", end="", flush=True)
+    return ["--logo-type", "raw", "--logo", str(made), "--logo-width", str(w), "--logo-height", str(h), "--logo-position", "top" if tall else "left",
+            "--logo-padding-top", "0", "--logo-padding-left", "0", "--logo-padding-right", "3", "--color-keys", note.read_text(), "--color-title", note.read_text()]
+
+args = sys.argv[1:]
+if args[:1] == ["picture"]: choose(args[1:]); sys.exit()
+extra = []
+if not args and sys.stdout.isatty():
+    try: extra = show()
+    except Exception as e: print(f"(no picture: {e})", file=sys.stderr)
+    if not extra: extra = ["--logo", "none"]
+os.execv(REAL, [REAL, *extra, *args])

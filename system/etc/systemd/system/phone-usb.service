@@ -1,0 +1,12 @@
+[Unit]
+Description=What the cable is used for, and who charges
+After=NetworkManager.service
+
+[Service]
+ExecStart=/usr/local/sbin/phone-usb run
+ExecStopPost=-/usr/sbin/nft delete table inet phone_usb
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
