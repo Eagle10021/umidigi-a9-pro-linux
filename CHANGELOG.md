@@ -67,6 +67,7 @@ These are in the repository, but not in a download.
 
 ### Fixed
 
+- Ridges showed the finger upside down.
 - The backlight stayed on after switching off.
 - `rootfs/build.sh` reported a failure after a card image that was fine.
 

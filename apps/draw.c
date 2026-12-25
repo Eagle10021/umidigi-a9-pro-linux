@@ -79,12 +79,12 @@ void draw_put(uint32_t *out, int size, int look, uint32_t low, uint32_t mid, uin
 	}
 	memset(big, 0, sizeof big);
 	for (int y = 0; y < size; y++) {
-		float *now = big[y & 1], *before = big[~y & 1], sy = EDGE - .5f + (y + .5f) * (N - 2 * EDGE) / size, wy[4];
+		float *now = big[y & 1], *before = big[~y & 1], sy = EDGE - .5f + (size - y - .5f) * (N - 2 * EDGE) / size, wy[4];	/* the sensor's first row is at the bottom */
 		int b = (int)floorf(sy);
 
 		weights(sy - b, wy);
 		for (int x = 0; x < size; x++) {
-			/* The sensor's own order already looks right from the front, checked by moving a finger */
+			/* From left to right the sensor's own order already looks right from the front, checked by moving a finger */
 			float sx = EDGE - .5f + (x + .5f) * (N - 2 * EDGE) / size, wx[4], v = 0;
 			int a = (int)floorf(sx);
 			weights(sx - a, wx);
