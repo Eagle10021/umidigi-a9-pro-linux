@@ -1,0 +1,86 @@
+#!/usr/bin/python3
+"""Ridges: what the fingerprint sensor on the back sees, live. Also a very small microscope for things that conduct, such as coins.
+The pictures come from the fingerprint service and are stored nowhere, except when a microscope picture is saved."""
+import ctypes as C, os, pathlib, struct, sys, threading, time
+sys.path.insert(0, "/usr/local/lib/a9")
+from a9ui import *
+D = C.CDLL("/usr/local/lib/a9/finger/draw.so"); D.draw_take.restype = C.c_float
+SIZE = 640
+LOOKS = {"Glow": (0, 0x140a0d, 0xe0526a, 0xfff1f0), "Relief": (1, 0x1b1014, 0xc98a94, 0xfdeceb), "Ink": (2, 0xf5e6e2, 0xb9565f, 0x2a1519)}
+METAL = (1, 0x10151c, 0x7f9fbe, 0xf2f8ff)
+HINT = {True: "Rest a finger on the sensor on the back.", False: "Press something that conducts flat on the sensor: a coin, a key, foil, a damp leaf."}
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="local.a9.Ridges"); self.window = None; self.look, self.fingers, self.frozen = "Glow", True, False
+        self.round, self.fresh, self.waiting, self.times = 0, True, False, []
+
+    def do_activate(self):
+        if self.window: return self.window.present()
+        style(); p = Gtk.CssProvider(); p.load_from_string("picture { border-radius: 40px; }")
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.view = Gtk.Picture(content_fit=Gtk.ContentFit.CONTAIN, overflow=Gtk.Overflow.HIDDEN, hexpand=True, height_request=370)
+        self.note = label(HINT[True], "dim"); self.note.set_size_request(-1, 48)
+        self.modes = box(across=True, even=True, gap=10); self.pick(self.modes, ("Fingerprint", "Microscope"), "Fingerprint", self.mode)
+        self.looks = box(across=True, even=True, gap=10); self.pick(self.looks, LOOKS, self.look, lambda n: (setattr(self, "look", n), self.put()))
+        self.hold = button("Freeze", self.freeze, "main", toggle=True); self.save = button("Save picture", self.store); self.save.set_visible(False)
+        page = box(self.view, self.note, self.modes, self.looks, self.hold, self.save, gap=16)
+        for side in ("start", "end", "bottom"): getattr(page, f"set_margin_{side}")(20)
+        view = Adw.ToolbarView(content=Gtk.ScrolledWindow(child=page, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True))
+        view.add_top_bar(Adw.HeaderBar(title_widget=label("Ridges", "value")))
+        self.window = Adw.ApplicationWindow(application=self, title="Ridges", content=view, default_width=420, default_height=860)
+        self.window.connect("close-request", lambda *_: self.stop()); self.window.connect("notify::suspended", lambda w, _: self.stop() if w.props.suspended else self.start())
+        self.pixels = (C.c_uint32 * (SIZE * SIZE))(); self.put(); self.window.present(); self.start()
+
+    def pick(self, row, names, on, run):
+        first = None
+        for n in names:
+            b = Gtk.ToggleButton(label=n); b.add_css_class("soft"); b.set_group(first) if first else None; first = first or b; b.set_active(n == on)
+            b.connect("toggled", lambda b, n=n: b.get_active() and run(n)); row.append(b)
+
+    def mode(self, name):
+        self.fingers = name == "Fingerprint"; self.looks.set_visible(self.fingers); self.save.set_visible(not self.fingers); self.note.set_label(HINT[self.fingers]); self.start()
+
+    def stop(self): self.round += 1; return False
+    def start(self):
+        """Asks the service for its live picture. Each start has its number; older ones end by themselves."""
+        self.round += 1; mine = self.round; self.fresh = True
+        def go():
+            try:
+                bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+                r, l = bus.call_with_unix_fd_list_sync("net.reactivated.Fprint", "/net/reactivated/Fprint/Device/0", "local.a9.Finger", "Watch", GLib.Variant("(b)", (not self.fingers,)), None, 0, 5000, None)
+                with os.fdopen(l.get(r.unpack()[0]), "rb") as f:
+                    empty, dark = None, 0
+                    while self.round == mine:
+                        head = f.read(8)
+                        if len(head) < 8: break
+                        _, base, _, kind = struct.unpack("<2sBBI", head); dots = f.read(4096)
+                        if len(dots) < 4096: break
+                        if kind: empty, dark = dots, base
+                        elif not self.waiting: self.waiting = True; GLib.idle_add(self.picture, mine, dots, empty, dark, base)
+            except (GLib.Error, OSError) as e: print("live picture:", e, flush=True)
+            if self.round == mine: GLib.timeout_add(1500, lambda: self.round == mine and self.start() and False)
+        threading.Thread(target=go, daemon=True).start()
+
+    def picture(self, mine, dots, empty, dark, base):
+        self.waiting = False
+        if mine != self.round or self.frozen: return False
+        touched = D.draw_take(dots, empty, dark, base, self.fingers, self.fresh); self.fresh = False; self.put()
+        self.note.set_label(HINT[self.fingers] if touched < .12 else "Covers the sensor well." if touched > .85 else "Press a little flatter to see more." if self.fingers else "Move or press it to see another spot.")
+        self.times = [t for t in self.times if time.monotonic() - t < 5] + [time.monotonic()]
+        return False
+
+    def put(self):
+        look, *colours = LOOKS[self.look] if self.fingers else METAL
+        D.draw_put(self.pixels, SIZE, look, *[C.c_uint32(c) for c in colours])
+        self.view.set_paintable(Gdk.MemoryTexture.new(SIZE, SIZE, Gdk.MemoryFormat.B8G8R8A8, GLib.Bytes.new(bytes(self.pixels)), SIZE * 4))
+
+    def freeze(self, on): self.frozen = on; self.hold.set_label("Go on" if on else "Freeze")
+    def store(self):
+        """Only for the microscope: fingerprints do not belong among the pictures."""
+        d = pathlib.Path.home() / "Pictures/Microscope"; d.mkdir(parents=True, exist_ok=True); f = d / time.strftime("Microscope_%Y%m%d_%H%M%S.png")
+        self.view.get_paintable().save_to_png(str(f)); self.note.set_label("Saved in Pictures, Microscope.")
+
+
+App().run(sys.argv[:1])

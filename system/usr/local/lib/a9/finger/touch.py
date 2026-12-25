@@ -7,7 +7,7 @@ until the sensor itself reports a touch. Only finds out THAT something touches; 
 import fcntl, os, pathlib, struct, select, signal, sys, time
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import ask
-from ask import data, out, touched
+from ask import out, talk, touched
 
 hexes = bytes.fromhex
 START = hexes("0c0110f115f01d511d521b414100487880138280c000ca00cbffcd01c911e408e509e609e70ee807d302d406d207d50bd605d706d80ad902da01db01dc02dd44f800fa00df1121018a13")
@@ -15,20 +15,6 @@ DETECT, POINTS = hexes("13031d530601070108008c03ea00e007cd02"), hexes("060111008
 OFF = hexes("13031d520600070008008c00ea00e007cd01"), hexes("10f1140015f017011b411d528d00")
 
 
-CS, MOSI, CLK, MISO = out.at[ask.CS], out.at[ask.MOSI], out.at[ask.CLK], data.at[ask.MISO]
-
-
-def put(on, which): fcntl.ioctl(out.fd, 0xC010B40F, struct.pack("<QQ", on, which))
-def talk(send):
-    """SPI mode 0 in as few steps as possible: the next bit goes out together with the falling clock."""
-    back = []; put(0, CS | CLK)
-    for byte in send:
-        got = 0
-        for bit in range(7, -1, -1):
-            put(MOSI if byte >> bit & 1 else 0, MOSI | CLK); put(CLK, CLK)
-            got = got << 1 | (fcntl.ioctl(data.fd, 0xC010B40E, struct.pack("<QQ", 0, MISO))[0] & 1)
-        back.append(got)
-    put(0, CLK); put(CS, CS); return bytes(back)
 def crc(b):
     c = 0
     for x in b:

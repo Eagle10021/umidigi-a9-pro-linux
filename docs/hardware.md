@@ -14,7 +14,7 @@ MediaTek MT6771 (Helio P60), which is close enough to the MT8183 that much of ma
 | Wi-Fi, Bluetooth, FM | MT6631 | MediaTek's driver, moved to 7.3 |
 | Front camera | Sony IMX576 on i2c 4 at 0x10, 24 MP read out as 6 | `imx576`, written for this phone; receiver and memory writer from cosmo-linux618 |
 | Small camera, back | GalaxyCore GC2375 on i2c 4 at 0x17, 2 MP | `gc2375` from linux-perpetua, with two more supplies |
-| Fingerprint sensor | Sunwave 8273, on plain pins | `finger/touch.py`, talks to it directly |
+| Fingerprint sensor | Sunwave 8273, on plain pins | `finger/reader.py`, talks to it directly |
 | Storage | UFS | ufs-mediatek, changed |
 
 ## Things that cost time
@@ -26,10 +26,20 @@ MediaTek MT6771 (Helio P60), which is close enough to the MT8183 that much of ma
 - **USB** only came up with `mediatek,u3p-dis-msk = <1>`.
 - **Wi-Fi at 5 GHz** needs the phone's calibration written to the driver before it is switched on.
 - **The kernel's own heat control** did not limit anything at first: `speed-guard` does, and holds about 70 °C under full load.
-- **The fingerprint sensor** is used as a touch pad: the program only learns that something touches it and where the finger left first. It never reads a picture of a finger, so it cannot unlock anything.
 - **GTK 4 programs were slow** because of shadows. `gtk.css` switches them off: 21 ms a picture instead of 53.
 - **GTK 4.18 programs crash** on Denial 0.7's newer graphics protocol. `apps/gtk-dmabuf-fix.c` lowers the version they are offered.
 - **Debian 13's Mesa (25.0) crashed** while drawing now and then. Mesa 26.1.6 has not, so far. The patched build in `graphics/` goes to `/opt/mesa-a9`; `/etc/denial/session.conf` uses it if the file `/etc/denial/new-mesa` exists.
+
+## The fingerprint sensor
+
+Android read it inside the phone's secure part. Here an ordinary service with root rights does it, `finger/reader.py`, and offers the usual Linux interface (`net.reactivated.Fprint`), so Settings and the lock screen can use it.
+
+- **The processor's own SPI port** on these pins answers nothing to Linux: every register reads 0. `apps/wires.c` moves the four pins itself. A picture of 64 x 64 dots takes about 75 ms, most of it reading.
+- **The pictures arrive scrambled.** Each group of four dots is combined with `89 64 b1 e2`; dots two to four also with every earlier dot of the lane before, starting afresh every 128 bytes. `clear()` in `finger/picture.py` undoes it.
+- **Comparing:** the sensor sees about 3 x 3 mm, too little for the usual comparison of line endings. `apps/match.c` turns and shifts the ridges of one picture over the other and measures how well they agree.
+- **How strict it is:** 0.80 or more unlocks. About 2000 comparisons that must not match reached 0.79 at most, but most of them were mirrored copies, and all came from one person's fingers. That is a small test: treat it as a convenience, not as strong protection.
+- **Where fingers are kept:** as pictures in `/var/lib/finger`, readable only for root and not encrypted. Someone who can read the phone's storage can read them.
+- **Who may add fingers:** only root and the Settings app, which asks for the PIN.
 
 ## The cameras
 

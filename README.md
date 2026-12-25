@@ -49,7 +49,7 @@ You can try it from an SD card first and keep Android as it is.
 | **Sensors** | Light, motion, compass, and the thermometer on the back. The gyroscope is calculated, as it was in Android |
 | **Buttons and light** | The side button, and the power button pressed twice, do what you choose. Flashlight with brightness |
 | **Cameras** | The front one, with photos of 2156 x 2880, and a small one on the back with 1200 x 1600. Timer, and brightness by a tap. The app is part of this repository |
-| **Fingerprint sensor** | Taps, holds and swipes. It cannot unlock the phone |
+| **Fingerprint sensor** | Unlocks the phone, with several fingers, and takes taps, holds and swipes. Convenient, but [less strict than Android's](docs/hardware.md#the-fingerprint-sensor). The Ridges app shows live what the sensor sees |
 | **Battery** | Level, charging, and a limit at 60 or 80 %. Fast charging is built but untested |
 | **Always-on display** | With your pictures, and a double tap to wake |
 | **USB** | Files, internet sharing, and root over the cable |

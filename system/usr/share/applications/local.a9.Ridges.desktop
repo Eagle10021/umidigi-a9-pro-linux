@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ridges
+Comment=Shows what the fingerprint sensor sees
+Exec=/usr/local/bin/ridges-app
+Icon=local.a9.Ridges
+Categories=Utility;
+StartupWMClass=local.a9.Ridges

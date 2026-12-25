@@ -12,6 +12,12 @@ gcc -O2 -Wall -o aod-art aod-art.c ambient.c layer.c xdg.c -lwayland-client
 gcc -O2 -Wall -shared -fPIC -o gtk-dmabuf-fix.so gtk-dmabuf-fix.c -ldl
 gcc -O2 -Wall -Wno-stringop-overread -o camera-app camera.c $(pkg-config --cflags --libs gtk4 epoxy) -lm
 gcc -O2 -o mirror-send mirror-send.c linux-dmabuf.c wlr-screencopy.c -I. $(pkg-config --cflags libdrm) -lwayland-client -lgbm -lEGL -lGLESv2 -lx264 -lpthread
+# The fingerprint sensor: its wires, comparing fingers, and drawing for the Ridges app
+L=/usr/local/lib/a9/finger
+gcc -O2 -Wall -shared -fPIC -o wires.so wires.c
+gcc -O3 -mcpu=cortex-a73 -ffast-math -Wall -shared -fPIC -o match.so match.c -lm
+gcc -O3 -mcpu=cortex-a73 -ffast-math -Wall -shared -fPIC -o draw.so draw.c -lm
+install -Dm755 -t $L wires.so match.so draw.so
 install -Dm755 mirror-send /usr/local/lib/a9/mirror-send
 install -Dm755 camera-app /usr/local/lib/a9/camera/camera-app
 install -Dm755 aod-art /usr/local/bin/aod-art

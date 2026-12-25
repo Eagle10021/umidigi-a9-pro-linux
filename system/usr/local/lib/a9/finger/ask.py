@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """First contact with the fingerprint sensor (Sunwave, SPI) from an ordinary program: powers it, resets it and asks for its
-number with the four questions of Android's own kernel driver. The pins are moved by hand, so no driver is needed."""
-import fcntl, os, struct, sys, time
+number with the four questions of Android's own kernel driver. The pins are moved by hand, so no driver is needed; wires.so
+does that quickly, which pictures need."""
+import ctypes, fcntl, os, pathlib, struct, sys, time
 IN, OUT, PULL_UP, PULL_DOWN = 1 << 2, 1 << 3, 1 << 8, 1 << 9
 MISO, CS, MOSI, CLK, POWER, RESET, TOUCHED = 85, 86, 87, 88, 176, 177, 8
 chip = os.open("/dev/gpiochip0", os.O_RDWR)
@@ -21,21 +22,27 @@ class Pins:
 
 out = Pins([CS, MOSI, CLK, POWER, RESET], OUT, 0b00001)
 data, touched = Pins([MISO], IN | (PULL_DOWN if "--down" in sys.argv else PULL_UP)), Pins([TOUCHED], IN | PULL_DOWN)
+try:
+    wires = ctypes.CDLL(str(pathlib.Path(__file__).resolve().parent / "wires.so"))
+    if wires.wires_open(): wires = None
+except OSError: wires = None
 
 
-def talk(send):
-    """SPI mode 0, highest bit first."""
-    back = []
-    out.put(CS, 0)
-    for byte in send:
+def talk(send, read=0):
+    """SPI mode 0, highest bit first. Returns as many bytes as were sent, then those only read."""
+    if wires:
+        back = ctypes.create_string_buffer(len(send) + read); wires.wires_talk(bytes(send), len(send), back, read); return back.raw
+    # Through the kernel, slowly: enough for touches, not for pictures. The next bit goes out together with the falling clock
+    cs, mosi, clk, miso = out.at[CS], out.at[MOSI], out.at[CLK], data.at[MISO]
+    put = lambda on, which: fcntl.ioctl(out.fd, 0xC010B40F, struct.pack("<QQ", on, which))
+    back = []; put(0, cs | clk)
+    for byte in bytes(send) + bytes(read):
         got = 0
         for bit in range(7, -1, -1):
-            out.put(MOSI, byte >> bit & 1)
-            out.put(CLK, 1); got = got << 1 | data.get(MISO)
-            out.put(CLK, 0)
+            put(mosi if byte >> bit & 1 else 0, mosi | clk); put(clk, clk)
+            got = got << 1 | (fcntl.ioctl(data.fd, 0xC010B40E, struct.pack("<QQ", 0, miso))[0] & 1)
         back.append(got)
-    out.put(CS, 1)
-    return bytes(back)
+    put(0, clk); put(cs, cs); return bytes(back)
 
 
 def reset():

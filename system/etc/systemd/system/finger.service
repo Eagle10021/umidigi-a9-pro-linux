@@ -1,10 +1,11 @@
 [Unit]
-Description=Touches of the fingerprint sensor
+Description=Fingerprint sensor: touches, unlocking and live picture
+After=dbus.service
 
 [Service]
-ExecStart=/usr/bin/python3 /usr/local/lib/a9/finger/touch.py
+ExecStart=/usr/bin/python3 /usr/local/lib/a9/finger/reader.py
 Restart=on-failure
-RestartSec=10
+RestartSec=5
 Nice=-5
 
 [Install]

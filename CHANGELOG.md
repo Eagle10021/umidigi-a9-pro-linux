@@ -6,6 +6,7 @@ The big steps first, then what changed in each version.
 
 | When | What |
 |:--|:--|
+| 24 December 2026, 22:58 | A finger unlocks the phone |
 | 24 December 2026, 21:42 | First picture from a camera on the back, a small one with 2 MP |
 | 24 December 2026, evening | A tablet becomes the phone's second screen, over Wi-Fi |
 | 24 December 2026, 20:13 | Graphics at 698 MHz, the most the chip accepts. Android ran it at 640 |
@@ -23,7 +24,7 @@ The big steps first, then what changed in each version.
 | 23 December 2026, 14:12 | Debian and Denial run from an SD card |
 | 23 December 2026 | Linux starts on the phone and shows a picture |
 
-**Still ahead:** a test with a real dock, wireless TVs, unlocking with a finger, and FM radio.
+**Still ahead:** a test with a real dock, wireless TVs, and FM radio.
 
 ## Not released yet
 
@@ -31,6 +32,8 @@ These are in the repository, but not in a download.
 
 ### Added
 
+- **Unlocking with a finger:** add several in Settings, 16 touches each, after setting a PIN. The first unlock after a start still needs the PIN.
+- **Ridges**, an app that shows live what the fingerprint sensor sees, with a microscope mode for things that conduct, such as coins. The microscope mode is not tested on real objects yet.
 - **Front camera:** a driver, and an app with a timer and brightness by a tap.
 - **Small camera on the back:** a button in the Camera app switches to it. Photos of 1200 x 1600, live view at 30 pictures a second.
 - **Second screen:** the desktop on a tablet or another device over the network, with touch.
