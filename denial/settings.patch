@@ -116,15 +116,16 @@ index b5d20a4..03c98e2 100644
  /// when the helper does not answer.
  pub fn pin_length() -> Option<u32> {
 diff --git a/apps/settings/src/main.rs b/apps/settings/src/main.rs
-index 48813ce..6646e29 100644
+index 48813ce..2fe505f 100644
 --- a/apps/settings/src/main.rs
 +++ b/apps/settings/src/main.rs
-@@ -22,6 +22,10 @@ mod location;
+@@ -22,6 +22,11 @@ mod location;
  mod lock;
  mod mobile;
  mod name;
 +mod phone_power;
 +mod phone_ambient;
++mod phone_living;
 +mod phone_gestures;
 +mod phone_usb;
  mod plugins;
@@ -643,21 +644,22 @@ index 0000000..a1695a3
 +    }
 +}
 diff --git a/apps/settings/src/settings.rs b/apps/settings/src/settings.rs
-index a81f00b..973d3ce 100644
+index a81f00b..fd4e776 100644
 --- a/apps/settings/src/settings.rs
 +++ b/apps/settings/src/settings.rs
-@@ -34,6 +34,10 @@ mod phone;
+@@ -34,6 +34,11 @@ mod phone;
  mod plugin_options;
  mod plugins;
  mod position;
 +mod phone_power;
 +mod phone_ambient;
++mod phone_living;
 +mod phone_gestures;
 +mod phone_usb;
  mod power;
  mod profile;
  mod shortcuts;
-@@ -668,6 +672,9 @@ struct Power {
+@@ -668,6 +673,9 @@ struct Power {
      changing_limits: HashSet<zbus::zvariant::OwnedObjectPath>,
      /// Whether UPower has been read, or found missing, once.
      read: bool,
@@ -667,7 +669,7 @@ index a81f00b..973d3ce 100644
  }
  
  /// The mobile network as Settings knows it.
-@@ -808,6 +815,12 @@ pub struct Settings {
+@@ -808,6 +816,13 @@ pub struct Settings {
      mobile: Mobile,
      location: Location,
      power: Power,
@@ -676,11 +678,12 @@ index a81f00b..973d3ce 100644
 +    changing_usb: bool,
 +    gestures: phone_gestures::Gestures,
 +    ambient: phone_ambient::Ambient,
++    living: Option<crate::phone_living::Living>,
 +    _usb: Task<()>,
      /// The device's own lights, read once: they are part of it.
      lights: Vec<crate::lights::Light>,
      /// Installed on-screen keyboard prediction dictionaries.
-@@ -1115,6 +1128,11 @@ impl Settings {
+@@ -1115,6 +1130,12 @@ impl Settings {
              location: Location::default(),
              _location: cx.spawn(async move |this, cx| Self::follow_location(this, cx).await),
              power: Power::default(),
@@ -688,11 +691,12 @@ index a81f00b..973d3ce 100644
 +            changing_usb: false,
 +            gestures: Default::default(),
 +            ambient: Default::default(),
++            living: None,
 +            _usb: cx.spawn(async move |this, cx| Self::follow_phone_usb(this, cx).await),
              lights: {
                  let lights = crate::lights::lights();
                  catalog::set_lights(!lights.is_empty());
-@@ -1314,6 +1332,9 @@ impl Settings {
+@@ -1314,6 +1335,9 @@ impl Settings {
              let _ = sleeps.update(cx, |_, cx| cx.notify());
          })
          .detach();
@@ -702,10 +706,13 @@ index a81f00b..973d3ce 100644
          let (updates, received) = async_channel::unbounded();
          let _follow = cx.background_spawn(battery::follow(updates));
          while let Ok(state) = received.recv().await {
-@@ -1423,6 +1444,12 @@ impl Settings {
+@@ -1423,6 +1447,15 @@ impl Settings {
          self.follow_traffic(cx);
          self.follow_android(cx);
          self.follow_app_info(cx);
++        if self.screen.is_page("style") {
++            self.open_living();
++        }
 +        if self.screen.is_page("ambient") {
 +            self.open_ambient(cx);
 +        }
@@ -715,7 +722,21 @@ index a81f00b..973d3ce 100644
          if self.screen.is_page("storage") {
              self.read_storage(cx);
          }
-@@ -1822,6 +1849,9 @@ impl Settings {
+@@ -1796,6 +1829,13 @@ impl Settings {
+                     parts.push(self.application_audio(layer, cx));
+                     parts
+                 }
++                Content::Settings(sections) if page.id == "style" => {
++                    let mut parts = self.page(sections, layer, cx);
++                    if let Some(card) = self.living_card(layer, cx) {
++                        parts.insert(parts.len().min(1), card);
++                    }
++                    parts
++                }
+                 Content::Settings(sections) if page.id == "layout" => {
+                     let mut parts = self.system_bar_displays(layer, cx);
+                     parts.extend(self.page(sections, layer, cx));
+@@ -1822,6 +1862,9 @@ impl Settings {
                  Content::Location => self.location_page(layer, cx),
                  Content::Bluetooth => self.bluetooth_page(layer, cx),
                  Content::Battery => self.battery_page(layer, cx),

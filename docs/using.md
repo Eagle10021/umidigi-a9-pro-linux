@@ -19,6 +19,8 @@ The power button pressed twice, the side button and the sensor can do something 
 
 **Lock screen clock:** open "Lock screen clock" to move it, and to change its style, font, size and colour. The always-on display uses the same one, and "AOD Art" adds pictures to it.
 
+**Living wallpaper:** the picture on the home screen gets depth when you tilt the phone. Settings, "Wallpaper and style", has the switch, and the battery level at which it rests.
+
 <br clear="right">
 
 ## Unlocking

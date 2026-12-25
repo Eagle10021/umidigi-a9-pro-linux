@@ -44,6 +44,7 @@ These are in the repository, but not in a download.
 - **Radio:** a view of the whole band at once.
 - **Updates in one place:** the Store also updates Debian's packages and Vesktop.
 - **Quick Share** with Android phones nearby, through Packet. It rests while the screen is dark.
+- **Living wallpaper:** near things in the picture shift more than far ones when the phone is tilted. It rests under apps, and at a battery level of your choice.
 - **Flashlight as a slider,** with fixed steps, SOS and Morse code when held.
 - **The keyboard's look:** plates like the icons, and a picture behind the keys.
 - **Vesktop** with pages made for a phone.
@@ -68,6 +69,7 @@ These are in the repository, but not in a download.
 ### Fixed
 
 - Ridges showed the finger upside down.
+- After one failed reconnection in a place with weak Wi-Fi, the phone stayed offline until Wi-Fi was switched off and on.
 - The backlight stayed on after switching off.
 - `rootfs/build.sh` reported a failure after a card image that was fine.
 

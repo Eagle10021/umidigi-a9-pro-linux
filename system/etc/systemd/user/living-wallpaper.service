@@ -1,0 +1,14 @@
+[Unit]
+Description=Moves the wallpaper with the phone's tilt
+PartOf=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+Environment=WAYLAND_DISPLAY=wayland-1
+ExecStart=/usr/local/bin/living-wallpaper
+Restart=always
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=default.target
