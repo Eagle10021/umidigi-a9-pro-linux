@@ -18,7 +18,7 @@ MediaTek MT6771 (Helio P60), which is close enough to the MT8183 that much of ma
 
 ## Things that cost time
 
-- **Graphics above 698 MHz** switches the chip to a 26 MHz clock and leaves it there, while Linux still reports 800. The two highest steps are removed in the hardware description.
+- **Graphics above 698 MHz** switches the chip to a 26 MHz clock and leaves it there, while Linux still reports 800. The two highest steps are removed in the hardware description. The [findings](findings.md#graphics-speed) show where the limit is.
 - **Processor cores that are switched off do not come back** until a restart. Do not use them to save power; it saves nothing measurable.
 - **The bootloader** needs both the hardware description and its overlay as tables, the phone's own signature block after the image, and no `ramoops` entry under reserved memory.
 - **The overlay in `dtbo`** is merged by the bootloader in a normal start, and it gives up if a part the overlay names is missing. `boot/make-images.py` adds empty placeholders for them.

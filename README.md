@@ -8,7 +8,7 @@ You can try it from an SD card first and keep Android as it is.
 
 **On the right** is the real phone starting, filmed with another one. The animation begins about a second into the kernel, and its triangle becomes a window onto your home screen.
 
-**[Install](docs/install.md)** &nbsp;/&nbsp; **[Hardware](docs/hardware.md)** &nbsp;/&nbsp; **[Denial](docs/denial.md)** &nbsp;/&nbsp; **[Your phone's name](docs/name.md)**
+**[Install](docs/install.md)** &nbsp;/&nbsp; **[Hardware](docs/hardware.md)** &nbsp;/&nbsp; **[Findings](docs/findings.md)** &nbsp;/&nbsp; **[Denial](docs/denial.md)** &nbsp;/&nbsp; **[Your phone's name](docs/name.md)**
 
 > [!WARNING]
 > **This has run on exactly one phone.** The A9 Pro was sold with different boards, screens and memory sizes. Yours has to say `g2029upt_v1_gi_ym_a9pro64_r`; the tools stop if it does not.
@@ -62,6 +62,10 @@ You can try it from an SD card first and keep Android as it is.
 - **Calls, SMS and mobile data** do not work, and nobody is working on them.
 
 The [hardware notes](docs/hardware.md) list every chip, its driver, the known problems, and what cost the most time to find out.
+
+## Findings and limits
+
+How far this hardware goes, and how that was measured, is in the [findings](docs/findings.md): what holds the graphics chip at 698 MHz, how fast the screen, memory and processor run, and what uses the battery.
 
 ## Getting started
 

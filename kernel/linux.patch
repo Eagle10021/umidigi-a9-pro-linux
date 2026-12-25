@@ -667,10 +667,10 @@ index 000000000..2cd2ef3f3
 +	status = "disabled";
 +};
 +
-+/* 640 MHz is this chip's top speed in Android. Asking for more than 698 MHz makes it fall back to the 26 MHz crystal and stay there */
++/* Android ends at 640 MHz on this chip. The clock source itself refuses anything above 704 MHz, also through the hopping unit, and Linux
++ * then stays on the 26 MHz crystal: the two highest steps have to go */
 +&gpu_opp_table {
 +	/delete-node/ opp-653000000;
-+	/delete-node/ opp-698000000;
 +	/delete-node/ opp-743000000;
 +	/delete-node/ opp-800000000;
 +
