@@ -67,7 +67,7 @@ def signed(image, phone, part):
 part = sys.argv[1] if len(sys.argv) > 1 else ""
 if part not in ("boot", "recovery"):
     raise SystemExit(__doc__)
-kernel, base = map(pathlib.Path, sys.argv[2:4]) if len(sys.argv) > 3 else (OUT / "Image.gz", OUT / "mt6771-umidigi-a9-pro.dtb")
+kernel, base = map(pathlib.Path, sys.argv[2:4]) if len(sys.argv) > 3 else (OUT / "Image.gz", OUT / "mt6771-umidigi-a9-pro-usb.dtb")
 more = []
 if part == "boot":
     dtb = for_boot(base)

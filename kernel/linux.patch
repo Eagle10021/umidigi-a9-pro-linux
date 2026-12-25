@@ -11,12 +11,102 @@ index afdafb891..894b38772 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-evb.dtb
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt6797-evb.dtb
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771-umidigi-a9-pro-usb.dts b/arch/arm64/boot/dts/mediatek/mt6771-umidigi-a9-pro-usb.dts
+new file mode 100644
+index 000000000..f05e0e805
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6771-umidigi-a9-pro-usb.dts
+@@ -0,0 +1,84 @@
++// SPDX-License-Identifier: (GPL-2.0 OR MIT)
++/*
++ * UMIDIGI A9 Pro with a USB-C port that can take both sides: computer or
++ * device, giving or taking power. The port stays a device until the USB-C
++ * driver (tcpci_mt6370) is loaded and says otherwise.
++ */
++#include "mt6771-umidigi-a9-pro.dts"
++#include <dt-bindings/usb/pd.h>
++
++otg_vbus: &{/soc/i2c@11016000/pmic@34/charger/usb-otg-vbus-regulator} {
++	/* Stock offers 1.5 A at most; less is kinder to the battery */
++	regulator-max-microamp = <1100000>;
++};
++
++/*
++ * The bus's own supply. Without it the bus driver looks for a "vbus-supply"
++ * in its child nodes, finds the connector's and waits for it forever.
++ */
++&{/soc/i2c@11016000} {
++	vbus-supply = <&mt6358_vio18_reg>;
++};
++
++&{/soc/i2c@11016000/pmic@34} {
++	tcpc {
++		compatible = "mediatek,mt6370-tcpc";
++		interrupts-extended = <&pio 41 IRQ_TYPE_LEVEL_LOW>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&tcpc_pins>;
++
++		connector {
++			compatible = "usb-c-connector";
++			label = "USB-C";
++			vbus-supply = <&otg_vbus>;
++			data-role = "dual";
++			power-role = "dual";
++			try-power-role = "sink";
++			self-powered;
++			source-pdos = <PDO_FIXED(5000, 1000, PDO_FIXED_DUAL_ROLE | PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
++			sink-pdos = <PDO_FIXED(5000, 2000, PDO_FIXED_DUAL_ROLE | PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
++			op-sink-microwatt = <2500000>;
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				port@0 {
++					reg = <0>;
++
++					usb_c_hs: endpoint {
++						remote-endpoint = <&ssusb_role>;
++					};
++				};
++			};
++		};
++	};
++};
++
++&pio {
++	tcpc_pins: tcpc-pins {
++		pins-irq {
++			pinmux = <PINMUX_GPIO41__FUNC_GPIO41>;
++			input-enable;
++			bias-pull-up = <MTK_PUPD_SET_R1R0_10>;
++		};
++	};
++};
++
++&ssusb {
++	dr_mode = "otg";
++	usb-role-switch;
++	role-switch-default-mode = "peripheral";
++
++	port {
++		ssusb_role: endpoint {
++			remote-endpoint = <&usb_c_hs>;
++		};
++	};
++};
++
++&usb_host {
++	mediatek,u3p-dis-msk = <0x1>;
++	vusb33-supply = <&mt6358_vusb_reg>;
++	status = "okay";
++};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6771-umidigi-a9-pro.dts b/arch/arm64/boot/dts/mediatek/mt6771-umidigi-a9-pro.dts
 new file mode 100644
-index 000000000..2cd2ef3f3
+index 000000000..a9ab0830e
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-umidigi-a9-pro.dts
-@@ -0,0 +1,1001 @@
+@@ -0,0 +1,1043 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/dts-v1/;
 +
@@ -167,6 +257,16 @@ index 000000000..2cd2ef3f3
 +		regulator-min-microvolt = <1100000>;
 +		regulator-max-microvolt = <1100000>;
 +		gpio = <&pio 157 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++
++	/* Small camera next to the front one's wiring. The analogue switch is shared with the main camera */
++	cam_small_dvdd: regulator-cam-small-dvdd {
++		compatible = "regulator-fixed";
++		regulator-name = "cam-small-dvdd";
++		regulator-min-microvolt = <1200000>;
++		regulator-max-microvolt = <1200000>;
++		gpio = <&pio 158 GPIO_ACTIVE_HIGH>;
 +		enable-active-high;
 +	};
 +
@@ -921,16 +1021,11 @@ index 000000000..2cd2ef3f3
 + * the phone this was written for.
 + */
 +&pio {
-+	cam_front_pins: cam-front-pins {
++	/* One clock line serves the front camera and the small one */
++	cam_pins: cam-pins {
 +		pins-clock {
 +			pinmux = <PINMUX_GPIO100__FUNC_CMMCLK1>;
 +			drive-strength = <4>;
-+		};
-+
-+		/* Low connects the front camera's lanes, high those of the small camera next to it */
-+		pins-lane-switch {
-+			pinmux = <PINMUX_GPIO178__FUNC_GPIO178>;
-+			output-low;
 +		};
 +	};
 +};
@@ -939,6 +1034,8 @@ index 000000000..2cd2ef3f3
 +	/* The processor's own channel of this shared controller starts at 0x100 */
 +	reg = <0 0x11008100 0 0x100>, <0 0x11000100 0 0x80>;
 +	clock-frequency = <400000>;
++	pinctrl-names = "default";
++	pinctrl-0 = <&cam_pins>;
 +	status = "okay";
 +
 +	camera@10 {
@@ -946,8 +1043,6 @@ index 000000000..2cd2ef3f3
 +		reg = <0x10>;
 +		orientation = <0>;
 +		rotation = <270>;
-+		pinctrl-names = "default";
-+		pinctrl-0 = <&cam_front_pins>;
 +		clocks = <&topckgen CLK_TOP_MUX_CAMTG2>;
 +		clock-frequency = <24000000>;
 +		assigned-clocks = <&topckgen CLK_TOP_MUX_CAMTG2>;
@@ -966,6 +1061,31 @@ index 000000000..2cd2ef3f3
 +			};
 +		};
 +	};
++
++	camera@17 {
++		compatible = "galaxycore,gc2375";
++		reg = <0x17>;
++		orientation = <1>;
++		rotation = <90>;
++		clocks = <&topckgen CLK_TOP_MUX_CAMTG2>;
++		clock-frequency = <24000000>;
++		assigned-clocks = <&topckgen CLK_TOP_MUX_CAMTG2>;
++		assigned-clock-parents = <&topckgen CLK_TOP_UNIVP_192M_D8>;
++		reset-gpios = <&pio 13 GPIO_ACTIVE_LOW>;
++		powerdown-gpios = <&pio 14 GPIO_ACTIVE_HIGH>;
++		avdd-enable-gpios = <&pio 17 GPIO_ACTIVE_HIGH>;
++		dovdd-supply = <&mt6358_vcamio_reg>;
++		dvdd-supply = <&cam_small_dvdd>;
++		firmware-name = "a9/gc2375.bin";
++
++		port {
++			cam_small_out: endpoint {
++				remote-endpoint = <&seninf_small_in>;
++				data-lanes = <1>;
++				link-frequencies = /bits/ 64 <390000000>;
++			};
++		};
++	};
 +};
 +
 +&{/soc} {
@@ -978,16 +1098,28 @@ index 000000000..2cd2ef3f3
 +		clocks = <&camsys CLK_CAM_SENINF>, <&topckgen CLK_TOP_MUX_SENINF>;
 +		clock-names = "CLK_CAM_SENINF", "CLK_TOP_MUX_SENINF";
 +
++		/* Low connects the front camera's lanes, high those of the small camera */
++		lane-switch-gpios = <&pio 178 GPIO_ACTIVE_HIGH>;
++
 +		ports {
 +			#address-cells = <1>;
 +			#size-cells = <0>;
 +
 +			port@1 {
 +				reg = <1>;
++				#address-cells = <1>;
++				#size-cells = <0>;
 +
-+				seninf_front_in: endpoint {
++				seninf_front_in: endpoint@0 {
++					reg = <0>;
 +					remote-endpoint = <&cam_front_out>;
 +					data-lanes = <1 2 3 4>;
++				};
++
++				seninf_small_in: endpoint@1 {
++					reg = <1>;
++					remote-endpoint = <&cam_small_out>;
++					data-lanes = <1>;
 +				};
 +			};
 +
@@ -1105,15 +1237,16 @@ index 5d05c47f8..84932c4b0 100644
  #define job_write(dev, reg, data) writel(data, dev->iomem + (reg))
  #define job_read(dev, reg) readl(dev->iomem + (reg))
 diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
-index 5ffe8b46d..d775ca2a6 100644
+index 5ffe8b46d..87bda6f72 100644
 --- a/drivers/gpu/drm/sysfb/simpledrm.c
 +++ b/drivers/gpu/drm/sysfb/simpledrm.c
-@@ -9,7 +9,16 @@
+@@ -9,23 +9,36 @@
  #include <linux/of_reserved_mem.h>
  #include <linux/overflow.h>
  #include <linux/platform_data/simplefb.h>
 +#include <linux/backlight.h>
 +#include <linux/iopoll.h>
++#include <linux/ktime.h>
 +#include <linux/delay.h>
 +#include <linux/interrupt.h>
 +#include <linux/math64.h>
@@ -1125,7 +1258,13 @@ index 5ffe8b46d..d775ca2a6 100644
  #include <linux/pm.h>
  #include <linux/pm_domain.h>
  #include <linux/regulator/consumer.h>
-@@ -21,11 +30,12 @@
+ 
+ #include <drm/clients/drm_client_setup.h>
+ #include <drm/drm_atomic.h>
++#include <drm/drm_atomic_helper.h>
+ #include <drm/drm_atomic_state_helper.h>
+ #include <drm/drm_connector.h>
++#include <drm/drm_crtc_helper.h>
  #include <drm/drm_damage_helper.h>
  #include <drm/drm_device.h>
  #include <drm/drm_drv.h>
@@ -1140,7 +1279,7 @@ index 5ffe8b46d..d775ca2a6 100644
  #include <drm/drm_managed.h>
  #include <drm/drm_modeset_helper.h>
  #include <drm/drm_modeset_helper_vtables.h>
-@@ -229,6 +239,27 @@ static int simplefb_get_panel_height_mm_of(struct drm_device *dev,
+@@ -229,6 +242,34 @@ static int simplefb_get_panel_height_mm_of(struct drm_device *dev,
  struct simpledrm_device {
  	struct drm_sysfb_device sysfb;
  
@@ -1165,10 +1304,17 @@ index 5ffe8b46d..d775ca2a6 100644
 +	u32 link_mode;
 +	unsigned long slept;
 +
++	/* Second screen without a panel, see "second_screen" */
++	struct drm_plane second_plane;
++	struct drm_crtc second_crtc;
++	struct drm_encoder second_encoder;
++	struct drm_connector second_connector;
++	ktime_t second_shown;
++
  	/* clocks */
  #if defined CONFIG_OF && defined CONFIG_COMMON_CLK
  	unsigned int clk_count;
-@@ -619,6 +650,370 @@ static const struct drm_plane_helper_funcs simpledrm_primary_plane_helper_funcs
+@@ -619,6 +660,370 @@ static const struct drm_plane_helper_funcs simpledrm_primary_plane_helper_funcs
  	DRM_SYSFB_PLANE_HELPER_FUNCS,
  };
  
@@ -1539,7 +1685,202 @@ index 5ffe8b46d..d775ca2a6 100644
  static const struct drm_plane_funcs simpledrm_primary_plane_funcs = {
  	DRM_SYSFB_PLANE_FUNCS,
  	.destroy = drm_plane_cleanup,
-@@ -777,6 +1172,14 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+@@ -650,6 +1055,194 @@ static const struct drm_mode_config_funcs simpledrm_mode_config_funcs = {
+ 	DRM_SYSFB_MODE_CONFIG_FUNCS,
+ };
+ 
++/*
++ * Second screen: an output without a panel. A program copies its picture from the
++ * compositor and sends it elsewhere, for example over Wi-Fi. It counts as unplugged
++ * until second_screen gets a size: "1280x720" or "1280x720@30". "off" unplugs it.
++ */
++
++static unsigned int second_width, second_height, second_rate;
++static struct simpledrm_device *second_dev;
++static DEFINE_MUTEX(second_lock);
++
++static int second_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int width = 0, height = 0, rate = 30;
++
++	if (!sysfs_streq(val, "off")) {
++		if (sscanf(val, "%ux%u@%u", &width, &height, &rate) < 2)
++			return -EINVAL;
++		if (width < 320 || width > 1920 || height < 240 || height > 1200 || rate < 10 || rate > 60)
++			return -ERANGE;
++	}
++	mutex_lock(&second_lock);
++	if (second_dev) {
++		struct drm_device *dev = &second_dev->sysfb.dev;
++
++		mutex_lock(&dev->mode_config.mutex);
++		second_width = width;
++		second_height = height;
++		second_rate = rate;
++		mutex_unlock(&dev->mode_config.mutex);
++		drm_kms_helper_hotplug_event(dev);
++	}
++	mutex_unlock(&second_lock);
++
++	return second_dev ? 0 : -ENODEV;
++}
++
++static int second_get(char *buffer, const struct kernel_param *kp)
++{
++	if (!second_width)
++		return sysfs_emit(buffer, "off\n");
++	return sysfs_emit(buffer, "%ux%u@%u\n", second_width, second_height, second_rate);
++}
++
++static const struct kernel_param_ops second_ops = {
++	.set = second_set,
++	.get = second_get,
++};
++module_param_cb(second_screen, &second_ops, NULL, 0644);
++MODULE_PARM_DESC(second_screen, "Size of a second screen without a panel, or off");
++
++static int second_plane_atomic_check(struct drm_plane *plane, struct drm_atomic_commit *state)
++{
++	struct drm_plane_state *plane_state = drm_atomic_get_new_plane_state(state, plane);
++	struct drm_crtc_state *crtc_state = NULL;
++
++	if (plane_state->crtc)
++		crtc_state = drm_atomic_get_new_crtc_state(state, plane_state->crtc);
++
++	return drm_atomic_helper_check_plane_state(plane_state, crtc_state,
++						   DRM_PLANE_NO_SCALING, DRM_PLANE_NO_SCALING,
++						   false, false);
++}
++
++/* Nothing reads the picture here. This only holds the compositor to the screen's rate. */
++static void second_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_commit *state)
++{
++	struct simpledrm_device *sdev = container_of(plane, struct simpledrm_device, second_plane);
++	struct drm_plane_state *plane_state = drm_atomic_get_new_plane_state(state, plane);
++	struct drm_crtc_state *crtc_state;
++	ktime_t next, now = ktime_get();
++	s64 wait;
++
++	if (!plane_state->crtc)
++		return;
++	crtc_state = drm_atomic_get_new_crtc_state(state, plane_state->crtc);
++	if (!crtc_state)
++		return;
++	next = ktime_add_ns(sdev->second_shown,
++			    div_u64(NSEC_PER_SEC, max(drm_mode_vrefresh(&crtc_state->mode), 10)));
++	wait = ktime_us_delta(next, now);
++	if (wait > 0 && wait < 110000) {
++		usleep_range(wait, wait + 200);
++		sdev->second_shown = next;
++	} else {
++		sdev->second_shown = now;
++	}
++}
++
++static const struct drm_plane_helper_funcs second_plane_helper_funcs = {
++	.atomic_check = second_plane_atomic_check,
++	.atomic_update = second_plane_atomic_update,
++};
++
++static const struct drm_plane_funcs second_plane_funcs = {
++	.update_plane = drm_atomic_helper_update_plane,
++	.disable_plane = drm_atomic_helper_disable_plane,
++	.reset = drm_atomic_helper_plane_reset,
++	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
++	.destroy = drm_plane_cleanup,
++};
++
++static const struct drm_crtc_helper_funcs second_crtc_helper_funcs = {
++	.atomic_check = drm_crtc_helper_atomic_check,
++};
++
++static const struct drm_crtc_funcs second_crtc_funcs = {
++	.reset = drm_atomic_helper_crtc_reset,
++	.set_config = drm_atomic_helper_set_config,
++	.page_flip = drm_atomic_helper_page_flip,
++	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
++	.destroy = drm_crtc_cleanup,
++};
++
++static enum drm_connector_status second_connector_detect(struct drm_connector *connector, bool force)
++{
++	return second_width ? connector_status_connected : connector_status_disconnected;
++}
++
++static int second_connector_get_modes(struct drm_connector *connector)
++{
++	struct drm_display_mode *mode;
++
++	if (!second_width)
++		return 0;
++	mode = drm_cvt_mode(connector->dev, second_width, second_height, second_rate,
++			    false, false, false);
++	if (!mode)
++		return 0;
++	/* CVT rounds the width to 8 and the rate a little; the size has to be exact */
++	mode->hdisplay = second_width;
++	mode->type |= DRM_MODE_TYPE_PREFERRED;
++	drm_mode_set_name(mode);
++	drm_mode_probed_add(connector, mode);
++	connector->display_info.width_mm = second_width * 254 / 960;
++	connector->display_info.height_mm = second_height * 254 / 960;
++
++	return 1;
++}
++
++static const struct drm_connector_helper_funcs second_connector_helper_funcs = {
++	.get_modes = second_connector_get_modes,
++};
++
++static const struct drm_connector_funcs second_connector_funcs = {
++	.detect = second_connector_detect,
++	.fill_modes = drm_helper_probe_single_connector_modes,
++	.reset = drm_atomic_helper_connector_reset,
++	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
++	.destroy = drm_connector_cleanup,
++};
++
++static int simpledrm_second_init(struct simpledrm_device *sdev, size_t nformats)
++{
++	struct drm_device *dev = &sdev->sysfb.dev;
++	int ret;
++
++	ret = drm_universal_plane_init(dev, &sdev->second_plane, 0, &second_plane_funcs,
++				       sdev->formats, nformats,
++				       simpledrm_primary_plane_format_modifiers,
++				       DRM_PLANE_TYPE_PRIMARY, NULL);
++	if (ret)
++		return ret;
++	drm_plane_helper_add(&sdev->second_plane, &second_plane_helper_funcs);
++
++	ret = drm_crtc_init_with_planes(dev, &sdev->second_crtc, &sdev->second_plane, NULL,
++					&second_crtc_funcs, NULL);
++	if (ret)
++		return ret;
++	drm_crtc_helper_add(&sdev->second_crtc, &second_crtc_helper_funcs);
++
++	ret = drm_encoder_init(dev, &sdev->second_encoder, &simpledrm_encoder_funcs,
++			       DRM_MODE_ENCODER_VIRTUAL, NULL);
++	if (ret)
++		return ret;
++	sdev->second_encoder.possible_crtcs = drm_crtc_mask(&sdev->second_crtc);
++
++	ret = drm_connector_init(dev, &sdev->second_connector, &second_connector_funcs,
++				 DRM_MODE_CONNECTOR_VIRTUAL);
++	if (ret)
++		return ret;
++	drm_connector_helper_add(&sdev->second_connector, &second_connector_helper_funcs);
++
++	return drm_connector_attach_encoder(&sdev->second_connector, &sdev->second_encoder);
++}
++
+ /*
+  * Init / Cleanup
+  */
+@@ -777,6 +1370,14 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
  	}
  
  	sysfb->fb_mode = drm_sysfb_mode(width, height, width_mm, height_mm);
@@ -1554,7 +1895,7 @@ index 5ffe8b46d..d775ca2a6 100644
  	sysfb->fb_format = format;
  	sysfb->fb_pitch = stride;
  
-@@ -884,8 +1287,15 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+@@ -884,8 +1485,15 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
  				       DRM_PLANE_TYPE_PRIMARY, NULL);
  	if (ret)
  		return ERR_PTR(ret);
@@ -1572,7 +1913,7 @@ index 5ffe8b46d..d775ca2a6 100644
  
  	/* CRTC */
  
-@@ -909,7 +1319,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+@@ -909,7 +1517,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
  
  	connector = &sdev->connector;
  	ret = drm_connector_init(dev, connector, &simpledrm_connector_funcs,
@@ -1581,7 +1922,23 @@ index 5ffe8b46d..d775ca2a6 100644
  	if (ret)
  		return ERR_PTR(ret);
  	drm_connector_helper_add(connector, &simpledrm_connector_helper_funcs);
-@@ -932,8 +1342,8 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+@@ -920,6 +1528,15 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 
++	/* Only where pictures are shown without a copy, else they are not in memory others can read */
++	if (sdev->ovl) {
++		dev->mode_config.min_width = 0;
++		dev->mode_config.min_height = 0;
++		ret = simpledrm_second_init(sdev, nformats);
++		if (ret)
++			return ERR_PTR(ret);
++	}
++
+ 	drm_mode_config_reset(dev);
+ 
+ 	return sdev;
+@@ -932,8 +1549,8 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
  DEFINE_DRM_GEM_FOPS(simpledrm_fops);
  
  static struct drm_driver simpledrm_driver = {
@@ -1592,6 +1949,30 @@ index 5ffe8b46d..d775ca2a6 100644
  	.name			= DRIVER_NAME,
  	.desc			= DRIVER_DESC,
  	.major			= DRIVER_MAJOR,
+@@ -983,6 +1600,12 @@ static int simpledrm_probe(struct platform_device *pdev)
+ 
+ 	drm_client_setup(dev, sdev->sysfb.fb_format);
+ 
++	if (sdev->ovl) {
++		mutex_lock(&second_lock);
++		second_dev = sdev;
++		mutex_unlock(&second_lock);
++	}
++
+ 	return 0;
+ }
+ 
+@@ -991,6 +1614,10 @@ static void simpledrm_remove(struct platform_device *pdev)
+ 	struct simpledrm_device *sdev = platform_get_drvdata(pdev);
+ 	struct drm_device *dev = &sdev->sysfb.dev;
+ 
++	mutex_lock(&second_lock);
++	if (second_dev == sdev)
++		second_dev = NULL;
++	mutex_unlock(&second_lock);
+ 	drm_dev_unplug(dev);
+ }
+ 
 diff --git a/drivers/iio/light/stk3310.c b/drivers/iio/light/stk3310.c
 index 7c8a1d2b2..cc91ed2f7 100644
 --- a/drivers/iio/light/stk3310.c
@@ -1672,6 +2053,127 @@ index 62b7eaaf5..6cc5a6d13 100644
  obj-$(CONFIG_VIDEO_IMX586) += imx586.o
  obj-$(CONFIG_VIDEO_IMX709) += imx709.o
  obj-$(CONFIG_VIDEO_IMX789) += imx789.o
+diff --git a/drivers/media/i2c/gc2375.c b/drivers/media/i2c/gc2375.c
+index af190c868..418a5ff66 100644
+--- a/drivers/media/i2c/gc2375.c
++++ b/drivers/media/i2c/gc2375.c
+@@ -12,6 +12,7 @@
+ #include <linux/module.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/property.h>
++#include <linux/regulator/consumer.h>
+ 
+ #include <media/v4l2-cci.h>
+ #include <media/v4l2-ctrls.h>
+@@ -65,14 +66,18 @@ static const s64 gc2375_link_freqs[] = {
+ 	GC2375_LINK_FREQ,
+ };
+ 
+-#define GC2375_NUM_REGS			113
++#define GC2375_MAX_REGS			256
++
++static const char * const gc2375_supplies[] = { "dovdd", "dvdd" };
+ 
+ struct gc2375 {
+ 	struct device *dev;
+ 	struct regmap *regmap;
+ 	struct clk *xclk;
+ 	struct gpio_desc *reset_gpio;
++	struct gpio_desc *powerdown_gpio;
+ 	struct gpio_desc *avdd;
++	struct regulator_bulk_data supplies[ARRAY_SIZE(gc2375_supplies)];
+ 
+ 	struct v4l2_subdev sd;
+ 	struct media_pad pad;
+@@ -82,6 +87,7 @@ struct gc2375 {
+ 	const struct gc2375_gain_step *gain_step;
+ 	u8 pregain_lo;
+ 	struct cci_reg_sequence *regs;
++	unsigned int num_regs;
+ };
+ 
+ static inline struct gc2375 *to_gc2375(struct v4l2_subdev *sd)
+@@ -229,7 +235,7 @@ static int gc2375_enable_streams(struct v4l2_subdev *sd,
+ 		return ret;
+ 
+ 	ret = cci_multi_reg_write(gc2375->regmap, gc2375->regs,
+-				  GC2375_NUM_REGS, NULL);
++				  gc2375->num_regs, NULL);
+ 	if (ret)
+ 		goto err_pm;
+ 
+@@ -293,15 +299,22 @@ static int gc2375_power_on(struct device *dev)
+ 	int ret;
+ 
+ 	gpiod_set_value_cansleep(s->reset_gpio, 1);
++	gpiod_set_value_cansleep(s->powerdown_gpio, 1);
++	ret = regulator_bulk_enable(ARRAY_SIZE(s->supplies), s->supplies);
++	if (ret)
++		return ret;
+ 	usleep_range(3000, 4000);
+ 	gpiod_set_value_cansleep(s->avdd, 1);
+ 	usleep_range(1000, 2000);
+ 	ret = clk_prepare_enable(s->xclk);
+ 	if (ret) {
+ 		gpiod_set_value_cansleep(s->avdd, 0);
++		regulator_bulk_disable(ARRAY_SIZE(s->supplies), s->supplies);
+ 		return ret;
+ 	}
+ 	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(s->powerdown_gpio, 0);
++	usleep_range(1000, 2000);
+ 	gpiod_set_value_cansleep(s->reset_gpio, 0);
+ 	usleep_range(2000, 3000);
+ 	return 0;
+@@ -315,6 +328,8 @@ static int gc2375_power_off(struct device *dev)
+ 	usleep_range(1000, 2000);
+ 	clk_disable_unprepare(s->xclk);
+ 	gpiod_set_value_cansleep(s->avdd, 0);
++	regulator_bulk_disable(ARRAY_SIZE(s->supplies), s->supplies);
++	gpiod_set_value_cansleep(s->powerdown_gpio, 0);
+ 	usleep_range(2000, 3000);
+ 	gpiod_set_value_cansleep(s->reset_gpio, 0);
+ 	return 0;
+@@ -412,16 +427,17 @@ static int gc2375_load_regs(struct gc2375 *gc2375)
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to load %s\n", name);
+ 
+-	if (fw->size != GC2375_NUM_REGS * 2)
++	if (!fw->size || fw->size % 2 || fw->size > GC2375_MAX_REGS * 2)
+ 		return dev_err_probe(dev, -EINVAL, "invalid register table size %zu\n",
+ 				     fw->size);
+ 
+-	gc2375->regs = devm_kcalloc(dev, GC2375_NUM_REGS, sizeof(*gc2375->regs),
++	gc2375->num_regs = fw->size / 2;
++	gc2375->regs = devm_kcalloc(dev, gc2375->num_regs, sizeof(*gc2375->regs),
+ 				    GFP_KERNEL);
+ 	if (!gc2375->regs)
+ 		return -ENOMEM;
+ 
+-	for (i = 0; i < GC2375_NUM_REGS; i++) {
++	for (i = 0; i < gc2375->num_regs; i++) {
+ 		const u8 *data = fw->data + i * 2;
+ 		u32 reg = CCI_REG8(data[0]);
+ 
+@@ -469,6 +485,18 @@ static int gc2375_probe(struct i2c_client *client)
+ 		return dev_err_probe(gc2375->dev, PTR_ERR(gc2375->reset_gpio),
+ 				     "failed to get reset gpio\n");
+ 
++	gc2375->powerdown_gpio = devm_gpiod_get_optional(gc2375->dev, "powerdown",
++							 GPIOD_OUT_LOW);
++	if (IS_ERR(gc2375->powerdown_gpio))
++		return PTR_ERR(gc2375->powerdown_gpio);
++
++	regulator_bulk_set_supply_names(gc2375->supplies, gc2375_supplies,
++					ARRAY_SIZE(gc2375_supplies));
++	ret = devm_regulator_bulk_get(gc2375->dev, ARRAY_SIZE(gc2375->supplies),
++				      gc2375->supplies);
++	if (ret)
++		return dev_err_probe(gc2375->dev, ret, "failed to get supplies\n");
++
+ 	v4l2_i2c_subdev_init(&gc2375->sd, client, &gc2375_subdev_ops);
+ 
+ 	gc2375->regmap = devm_cci_regmap_init_i2c(client, 8);
 diff --git a/drivers/media/i2c/imx576.c b/drivers/media/i2c/imx576.c
 new file mode 100644
 index 000000000..67c217117
@@ -4800,10 +5302,10 @@ index 000000000..9ba4e8476
 +obj-$(CONFIG_VIDEO_MTK_SENINF) += mtk_seninf.o
 diff --git a/drivers/media/platform/mediatek/seninf/mtk_seninf.c b/drivers/media/platform/mediatek/seninf/mtk_seninf.c
 new file mode 100644
-index 000000000..d357b3025
+index 000000000..175657e88
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/seninf/mtk_seninf.c
-@@ -0,0 +1,1055 @@
+@@ -0,0 +1,1081 @@
 +// SPDX-License-Identifier: GPL-2.0
 +
 +#include <linux/module.h>
@@ -4813,6 +5315,7 @@ index 000000000..d357b3025
 +#include <linux/pm_runtime.h>
 +#include <linux/clk.h>
 +#include <linux/interrupt.h>
++#include <linux/gpio/consumer.h>
 +#include <linux/of_graph.h>
 +#include <linux/of_irq.h>
 +#ifdef CONFIG_COMPAT
@@ -4861,6 +5364,11 @@ index 000000000..d357b3025
 +	unsigned char __iomem *csi2_rx[CFG_CSI_PORT_MAX_NUM];
 +	unsigned int port;
 +	unsigned int mux_sel;
++	/* High connects the second sensor of a shared port */
++	struct gpio_desc *lane_switch;
++	struct media_entity *second;
++	unsigned int second_lanes;
++	bool use_second;
 +};
 +
 +static unsigned int mtk_seninf_get_dpcm(struct mtk_seninf *priv)
@@ -5132,7 +5640,8 @@ index 000000000..d357b3025
 +	void __iomem *seninf_base = priv->base_reg;
 +	void __iomem *pseninf = priv->base_reg + 0x1000 * seninf;
 +	unsigned int dpcm = mtk_seninf_get_dpcm(priv);
-+	unsigned int data_lane_num = priv->sensor[priv->port].num_data_lanes;
++	unsigned int data_lane_num = priv->use_second ? priv->second_lanes :
++				     priv->sensor[priv->port].num_data_lanes;
 +	unsigned int data_header_order = 1;
 +	unsigned int pad_sel = PAD_10BIT;
 +	unsigned int val = 0;
@@ -5236,6 +5745,8 @@ index 000000000..d357b3025
 +		pm_runtime_put(priv->dev);
 +		return ret;
 +	}
++
++	gpiod_set_value_cansleep(priv->lane_switch, priv->use_second);
 +
 +	/* Configure timestamp */
 +	writel(readl(pseninf + SENINF1_CTRL) | 0x1
@@ -5465,6 +5976,7 @@ index 000000000..d357b3025
 +		dev_dbg(dev, "set sensor port %d\n", local->index);
 +		/* Select port */
 +		priv->port = local->index;
++		priv->use_second = priv->second && remote->entity == priv->second;
 +		if (priv->port >= NUM_SENSORS) {
 +			dev_err(dev, "port index is over number of ports\n");
 +			return -EINVAL;
@@ -5483,6 +5995,7 @@ index 000000000..d357b3025
 +	struct v4l2_async_connection asd;
 +	u32 port;
 +	u32 lanes;
++	bool second;
 +};
 +
 +static int mtk_seninf_notifier_bound
@@ -5499,7 +6012,12 @@ index 000000000..d357b3025
 +	dev_dbg(priv->dev, "%s bounded with port:%d lanes: %d\n",
 +		sd->entity.name, s_asd->port, s_asd->lanes);
 +
-+	priv->sensor[s_asd->port].num_data_lanes = s_asd->lanes;
++	if (s_asd->second) {
++		priv->second = &sd->entity;
++		priv->second_lanes = s_asd->lanes;
++	} else {
++		priv->sensor[s_asd->port].num_data_lanes = s_asd->lanes;
++	}
 +
 +	ret = media_create_pad_link(&sd->entity, 0, &priv->subdev.entity,
 +				    s_asd->port, 0);
@@ -5520,14 +6038,15 @@ index 000000000..d357b3025
 + * 6.18: v4l2_async_notifier_parse_fwnode_endpoints_by_port() is gone;
 + * parse the one endpoint of each sink port and add its remote sensor.
 + */
-+static int mtk_seninf_parse_port(struct mtk_seninf *priv, unsigned int port)
++static int mtk_seninf_parse_port(struct mtk_seninf *priv, unsigned int port,
++				 unsigned int endpoint)
 +{
 +	struct v4l2_fwnode_endpoint vep = { .bus_type = V4L2_MBUS_CSI2_DPHY };
 +	struct sensor_async_subdev *s_asd;
 +	struct fwnode_handle *ep;
 +	int ret;
 +
-+	ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(priv->dev), port, 0, 0);
++	ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(priv->dev), port, endpoint, 0);
 +	if (!ep)
 +		return 0;
 +
@@ -5545,9 +6064,11 @@ index 000000000..d357b3025
 +	}
 +
 +	s_asd->port = vep.base.port;
++	s_asd->second = endpoint;
 +	s_asd->lanes = vep.bus.mipi_csi2.num_data_lanes;
 +	/* also needed before the async bind (seninf can be streamed alone) */
-+	priv->sensor[port].num_data_lanes = vep.bus.mipi_csi2.num_data_lanes;
++	if (!endpoint)
++		priv->sensor[port].num_data_lanes = vep.bus.mipi_csi2.num_data_lanes;
 +out:
 +	fwnode_handle_put(ep);
 +	return ret;
@@ -5702,7 +6223,10 @@ index 000000000..d357b3025
 +
 +	v4l2_async_subdev_nf_init(&priv->notifier, sd);
 +	for (i = 0; i < NUM_SENSORS; ++i) {
-+		ret = mtk_seninf_parse_port(priv, i);
++		ret = mtk_seninf_parse_port(priv, i, 0);
++		/* A second sensor may share the port's lanes through a switch */
++		if (!ret && priv->lane_switch)
++			ret = mtk_seninf_parse_port(priv, i, 1);
 +		if (ret < 0)
 +			goto err_clean_notififer;
 +	}
@@ -5782,6 +6306,10 @@ index 000000000..d357b3025
 +		dev_err(dev, "failed to get seninf clock:%d\n", ret);
 +		return ret;
 +	}
++
++	priv->lane_switch = devm_gpiod_get_optional(dev, "lane-switch", GPIOD_OUT_LOW);
++	if (IS_ERR(priv->lane_switch))
++		return dev_err_probe(dev, PTR_ERR(priv->lane_switch), "failed to get the lane switch\n");
 +
 +	ret = mtk_seninf_media_register(priv);
 +
@@ -6783,6 +7311,48 @@ index 000000000..5f7e10916
 +#define SENINF8_MUX_CTRL_EXT                   0x7D3C
 +
 +#endif /* _SENINF_REG_H_ */
+diff --git a/drivers/phy/mediatek/phy-mtk-tphy.c b/drivers/phy/mediatek/phy-mtk-tphy.c
+index acf506529..1c2bbb2ba 100644
+--- a/drivers/phy/mediatek/phy-mtk-tphy.c
++++ b/drivers/phy/mediatek/phy-mtk-tphy.c
+@@ -111,6 +111,7 @@
+ 
+ #define U3P_U2PHYDTM1		0x06C
+ #define P2C_RG_UART_EN			BIT(16)
++#define P2C_FORCE_VBUS		GENMASK(13, 10)	/* VBUS valid, session end, B valid, A valid */
+ #define P2C_FORCE_IDDIG		BIT(9)
+ #define P2C_RG_VBUSVALID		BIT(5)
+ #define P2C_RG_SESSEND			BIT(4)
+@@ -925,7 +926,7 @@ static void u2_phy_instance_exit(struct mtk_tphy *tphy,
+ 
+ static void u2_phy_instance_set_mode(struct mtk_tphy *tphy,
+ 				     struct mtk_phy_instance *instance,
+-				     enum phy_mode mode)
++				     enum phy_mode mode, int submode)
+ {
+ 	struct u2phy_banks *u2_banks = &instance->u2_banks;
+ 	u32 tmp;
+@@ -945,6 +946,11 @@ static void u2_phy_instance_set_mode(struct mtk_tphy *tphy,
+ 	default:
+ 		return;
+ 	}
++	/* The board does not wire VBUS to this phy: the controller says that it is there */
++	if (submode) {
++		tmp |= P2C_FORCE_VBUS | P2C_RG_VBUSVALID | P2C_RG_AVALID | BIT(3);
++		tmp &= ~P2C_RG_SESSEND;
++	}
+ 	writel(tmp, u2_banks->com + U3P_U2PHYDTM1);
+ }
+ 
+@@ -1445,7 +1451,7 @@ static int mtk_phy_set_mode(struct phy *phy, enum phy_mode mode, int submode)
+ 	struct mtk_tphy *tphy = dev_get_drvdata(phy->dev.parent);
+ 
+ 	if (instance->type == PHY_TYPE_USB2)
+-		u2_phy_instance_set_mode(tphy, instance, mode);
++		u2_phy_instance_set_mode(tphy, instance, mode, submode);
+ 
+ 	return 0;
+ }
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
 index 201497915..b91bf4abc 100644
 --- a/drivers/ufs/core/ufshcd.c
@@ -6908,6 +7478,40 @@ index 4f5a396dd..ee3217169 100644
  	ufs_mtk_init_clocks(hba);
  
  	/*
+diff --git a/drivers/usb/mtu3/mtu3_dr.c b/drivers/usb/mtu3/mtu3_dr.c
+index 262922057..06dec224e 100644
+--- a/drivers/usb/mtu3/mtu3_dr.c
++++ b/drivers/usb/mtu3/mtu3_dr.c
+@@ -125,6 +125,13 @@ int ssusb_set_vbus(struct otg_switch_mtk *otg_sx, int is_on)
+ 	return 0;
+ }
+ 
++/* Without wires for VBUS and ID the phy has to be told what is plugged in */
++static void ssusb_phy_role(struct ssusb_mtk *ssusb, enum phy_mode mode)
++{
++	if (ssusb->force_vbus && ssusb->num_phys > 0)
++		phy_set_mode_ext(ssusb->phys[0], mode, 1);
++}
++
+ static void ssusb_mode_sw_work(struct work_struct *work)
+ {
+ 	struct otg_switch_mtk *otg_sx =
+@@ -154,6 +161,7 @@ static void ssusb_mode_sw_work(struct work_struct *work)
+ 	case USB_ROLE_HOST:
+ 		ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_HOST);
+ 		mtu3_stop(mtu);
++		ssusb_phy_role(ssusb, PHY_MODE_USB_HOST);
+ 		switch_port_to_host(ssusb);
+ 		ssusb_set_vbus(otg_sx, 1);
+ 		ssusb->is_host = true;
+@@ -163,6 +171,7 @@ static void ssusb_mode_sw_work(struct work_struct *work)
+ 		ssusb->is_host = false;
+ 		ssusb_set_vbus(otg_sx, 0);
+ 		switch_port_to_device(ssusb);
++		ssusb_phy_role(ssusb, PHY_MODE_USB_DEVICE);
+ 		mtu3_start(mtu);
+ 		break;
+ 	case USB_ROLE_NONE:
 diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
 index c53988c9b..207cdbe36 100644
 --- a/drivers/usb/mtu3/mtu3_plat.c

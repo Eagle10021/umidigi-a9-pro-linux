@@ -323,7 +323,7 @@ index 9574b8e..9de4e8a 100644
          final dateStyle = TextStyle(
            color: semi,
 diff --git a/plugins/denial_desktop/lib/src/core/denial_shell.dart b/plugins/denial_desktop/lib/src/core/denial_shell.dart
-index 23585c4..d22d106 100644
+index 23585c4..1e69057 100644
 --- a/plugins/denial_desktop/lib/src/core/denial_shell.dart
 +++ b/plugins/denial_desktop/lib/src/core/denial_shell.dart
 @@ -17,6 +17,7 @@ import '../desktop/desktop_pet_holds.dart';
@@ -342,7 +342,20 @@ index 23585c4..d22d106 100644
  import '../widgets/mobile_volume_hud.dart';
  import '../widgets/low_battery_notification_binding.dart';
  import '../widgets/network_sign_in_binding.dart';
-@@ -326,44 +328,55 @@ class _ProfileScene extends StatelessWidget {
+@@ -171,11 +173,7 @@ class DenialShell extends ConsumerWidget {
+       locked: locked,
+       onLaidOut: ref.read(fingerprintSceneProvider.notifier).laidOut,
+       child: StagecraftCursor(
+-        theme:
+-            effectivePresentation == ReferenceShellProfile.desktop ||
+-                split != null
+-            ? cursorTheme
+-            : ShellCursorThemes.bibataModernIce,
++        theme: cursorTheme,
+         layout: displayLayout,
+         benchmarkSocket: ref.watch(
+           startupEnvironmentProvider,
+@@ -326,44 +324,55 @@ class _ProfileScene extends StatelessWidget {
          child: Stack(
            fit: StackFit.expand,
            children: [
@@ -477,7 +490,7 @@ index f561d78..3e9de6f 100644
    void dispose() {
      unawaited(_powerMenuRequests?.cancel());
 diff --git a/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart b/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart
-index e53b0ad..c7a78b9 100644
+index e53b0ad..5f028d3 100644
 --- a/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart
 +++ b/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart
 @@ -1,3 +1,4 @@
@@ -493,7 +506,15 @@ index e53b0ad..c7a78b9 100644
  
  import 'package:denial_flutter_sdk/shell.dart';
  import 'package:denial_flutter_sdk/environment.dart';
-@@ -84,6 +86,7 @@ class DenialShellApp extends StatelessWidget {
+@@ -31,6 +33,7 @@ import '../../widgets/phone_trigger_points_layer.dart';
+ import '../../widgets/system_level_hud.dart';
+ import '../mobile/mobile_application_scene.dart';
+ import '../mobile/mobile_frame_timing_overlay.dart';
++import '../mobile/phone_stats_layer.dart';
+ import 'panel_composition.dart';
+ 
+ /// The reference plugin's desktop/mobile assembly. Alternative ShellApplication
+@@ -84,6 +87,7 @@ class DenialShellApp extends StatelessWidget {
          desktopPetHoldsProvider.overrideWithValue(desktopPetHolds),
          desktopPetShadowsProvider.overrideWithValue(desktopPetShadows),
          pluginWindowFrameProvider.overrideWithValue(desktopWindowFrame),
@@ -501,7 +522,7 @@ index e53b0ad..c7a78b9 100644
        ],
        child: DenialShell(
          settingsPages: settingsPages,
-@@ -93,6 +96,7 @@ class DenialShellApp extends StatelessWidget {
+@@ -93,11 +97,13 @@ class DenialShellApp extends StatelessWidget {
            content: MobileApplicationScene(),
            chrome: MobileShellChrome(),
            overlays: <Widget>[
@@ -509,6 +530,12 @@ index e53b0ad..c7a78b9 100644
              NotificationBannerLayer(mobile: true),
              MobileWallpaperSelectorLayer(),
              LockScreenEditorLayer(),
+             PhoneTriggerPointsLayer(),
+             MobileFrameTimingOverlay(),
++            PhoneStatsLayer(),
+             GlassBenchmarkLayer(),
+           ],
+         ),
 diff --git a/plugins/denial_desktop/lib/src/features/mobile/mobile_primary_window_stage.dart b/plugins/denial_desktop/lib/src/features/mobile/mobile_primary_window_stage.dart
 index a9fd7f2..2dac68a 100644
 --- a/plugins/denial_desktop/lib/src/features/mobile/mobile_primary_window_stage.dart
@@ -541,6 +568,284 @@ index a9fd7f2..2dac68a 100644
          contentPadding: const EdgeInsets.only(
            top: ReferenceShellMetrics.statusBarHeight,
          ),
+diff --git a/plugins/denial_desktop/lib/src/features/mobile/phone_stats_layer.dart b/plugins/denial_desktop/lib/src/features/mobile/phone_stats_layer.dart
+new file mode 100644
+index 0000000..c849d4d
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/features/mobile/phone_stats_layer.dart
+@@ -0,0 +1,272 @@
++import 'dart:math' as math;
++import 'dart:ui' show FontFeature, FramePhase, FrameTiming;
++
++import 'package:denial_flutter_sdk/input.dart';
++import 'package:denial_flutter_sdk/shell_theme.dart';
++import 'package:flutter/scheduler.dart';
++import 'package:flutter/widgets.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../../state/phone_stats.dart';
++import '../../state/reference_shell_controller.dart';
++import '../../state/reference_shell_metrics.dart';
++
++/// Speeds and load over everything else. A tap switches between one line and
++/// all values, and it stays where it is dragged to.
++class PhoneStatsLayer extends ConsumerWidget {
++  const PhoneStatsLayer({super.key});
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final on = ref.watch(phoneStatsProvider.select((view) => view.on));
++    final locked = ref.watch(
++      referenceShellProvider.select((shell) => shell.lockLayerVisible),
++    );
++    return on && !locked ? const _Panel() : const SizedBox.shrink();
++  }
++}
++
++/// How evenly the screen was drawn, from the pictures the shell finished.
++class FrameTally {
++  /// A longer gap means that nothing moved, not that drawing was slow.
++  static const _still = 100000;
++
++  int? _last;
++  int _frames = 0;
++  int _time = 0;
++  int _slowest = 0;
++
++  void add(int start, int work) {
++    final last = _last;
++    _last = start;
++    _slowest = math.max(_slowest, work);
++    if (last == null || start <= last || start - last > _still) return;
++    _frames++;
++    _time += start - last;
++  }
++
++  /// Pictures a second and the longest work on one in ms, since the last call.
++  (int?, int) take() {
++    final result = (
++      _frames < 5 ? null : (_frames * 1e6 / _time).round(),
++      (_slowest / 1000).round(),
++    );
++    _frames = _time = _slowest = 0;
++    return result;
++  }
++}
++
++class _Panel extends ConsumerStatefulWidget {
++  const _Panel();
++
++  @override
++  ConsumerState<_Panel> createState() => _PanelState();
++}
++
++class _PanelState extends ConsumerState<_Panel> {
++  final FrameTally _tally = FrameTally();
++  final GlobalKey _box = GlobalKey();
++  late final PhoneStatsReader _reader;
++  PhoneStats _stats = const PhoneStats();
++  (int?, int) _drawn = (null, 0);
++  Offset? _place;
++
++  @override
++  void initState() {
++    super.initState();
++    SchedulerBinding.instance.addTimingsCallback(_count);
++    _reader = PhoneStatsReader((stats) {
++      if (mounted) {
++        setState(() {
++          _stats = stats;
++          _drawn = _tally.take();
++        });
++      }
++    });
++  }
++
++  void _count(List<FrameTiming> timings) {
++    for (final timing in timings) {
++      _tally.add(
++        timing.timestampInMicroseconds(FramePhase.vsyncStart),
++        timing.buildDuration.inMicroseconds +
++            timing.rasterDuration.inMicroseconds,
++      );
++    }
++  }
++
++  @override
++  void dispose() {
++    SchedulerBinding.instance.removeTimingsCallback(_count);
++    _reader.close();
++    super.dispose();
++  }
++
++  static const _margin = 8.0;
++
++  Size _room(Size screen) {
++    final size = _box.currentContext?.size ?? const Size(120, 30);
++    return Size(
++      math.max(1, screen.width - size.width - 2 * _margin),
++      math.max(
++        1,
++        screen.height -
++            size.height -
++            ReferenceShellMetrics.statusBarHeight -
++            _margin -
++            30,
++      ),
++    );
++  }
++
++  void _drag(DragUpdateDetails details, Size screen) {
++    final view = ref.read(phoneStatsProvider);
++    final room = _room(screen);
++    final from = _place ?? Offset(view.x, view.y);
++    setState(() {
++      _place = Offset(
++        (from.dx + details.delta.dx / room.width).clamp(0.0, 1.0).toDouble(),
++        (from.dy + details.delta.dy / room.height).clamp(0.0, 1.0).toDouble(),
++      );
++    });
++  }
++
++  void _dropped() {
++    final place = _place;
++    if (place == null) return;
++    ref.read(phoneStatsProvider.notifier).place(place.dx, place.dy);
++    _place = null;
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final view = ref.watch(phoneStatsProvider);
++    final screen = MediaQuery.sizeOf(context);
++    final place = _place ?? Offset(view.x, view.y);
++    final colors = context.shellColors;
++    final (rate, slowest) = _drawn;
++    final style = TextStyle(
++      color: colors.panelText,
++      fontSize: 12,
++      height: 1.45,
++      decoration: TextDecoration.none,
++      fontFeatures: const [FontFeature.tabularFigures()],
++    );
++    final still = rate == null;
++    return Padding(
++      padding: const EdgeInsets.fromLTRB(
++        _margin,
++        ReferenceShellMetrics.statusBarHeight,
++        _margin,
++        _margin + 30,
++      ),
++      child: Align(
++        alignment: Alignment(place.dx * 2 - 1, place.dy * 2 - 1),
++        child: ShellInputRegion(
++          debugLabel: 'phone stats',
++          child: GestureDetector(
++            behavior: HitTestBehavior.opaque,
++            onTap: ref.read(phoneStatsProvider.notifier).toggleFull,
++            onPanUpdate: (details) => _drag(details, screen),
++            onPanEnd: (_) => _dropped(),
++            onPanCancel: _dropped,
++            child: RepaintBoundary(
++              child: Container(
++                key: _box,
++                padding: const EdgeInsets.symmetric(
++                  horizontal: 12,
++                  vertical: 6,
++                ),
++                decoration: BoxDecoration(
++                  color: colors.surfaceContainer.withValues(alpha: 0.9),
++                  borderRadius: BorderRadius.circular(14),
++                ),
++                child: DefaultTextStyle(
++                  style: style,
++                  child: view.full
++                      ? _Table(stats: _stats, rate: rate, slowest: slowest)
++                      : Text(
++                          '${still ? 'Still' : '$rate fps'}   '
++                          'CPU ${_percent(_stats.cpu)}   '
++                          'GPU ${_percent(_stats.gpu)}   '
++                          '${_stats.degrees ?? '?'}°',
++                        ),
++                ),
++              ),
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
++
++String _percent(int? value) => value == null ? '?' : '$value%';
++
++class _Table extends StatelessWidget {
++  const _Table({
++    required this.stats,
++    required this.rate,
++    required this.slowest,
++  });
++
++  final PhoneStats stats;
++  final int? rate;
++  final int slowest;
++
++  @override
++  Widget build(BuildContext context) {
++    final used = stats.memoryUsed;
++    final all = stats.memoryAll;
++    final current = stats.milliamps;
++    final faint = context.shellColors.panelText.withValues(alpha: 0.65);
++    TableRow row(String name, String value, [String more = '']) => TableRow(
++      children: [
++        Text(name, style: TextStyle(color: faint)),
++        Text(value, textAlign: TextAlign.right),
++        Padding(
++          padding: const EdgeInsets.only(left: 10),
++          child: Text(more, softWrap: false, style: TextStyle(color: faint)),
++        ),
++      ],
++    );
++    return Table(
++      columnWidths: const {
++        0: FixedColumnWidth(54),
++        1: FixedColumnWidth(48),
++        2: FixedColumnWidth(122),
++      },
++      children: [
++        row(
++          'Screen',
++          rate == null ? 'still' : '$rate fps',
++          rate == null ? '' : 'slowest $slowest ms',
++        ),
++        row(
++          'CPU',
++          _percent(stats.cpu),
++          stats.cpuMhz.isEmpty ? '' : '${stats.cpuMhz.join(' / ')} MHz',
++        ),
++        row(
++          'GPU',
++          _percent(stats.gpu),
++          stats.gpuMhz == null ? '' : '${stats.gpuMhz} MHz',
++        ),
++        row(
++          'Memory',
++          used == null || all == null ? '?' : '${(100 * used / all).round()}%',
++          used == null || all == null
++              ? ''
++              : '${used.toStringAsFixed(1)} of ${all.toStringAsFixed(1)} GB',
++        ),
++        row('Heat', '${stats.degrees ?? '?'}°'),
++        if (current != null)
++          row(
++            'Battery',
++            '${current.abs()}',
++            current < 0 ? 'mA out' : 'mA in',
++          ),
++      ],
++    );
++  }
++}
 diff --git a/plugins/denial_desktop/lib/src/features/mobile/phone_window_rect.dart b/plugins/denial_desktop/lib/src/features/mobile/phone_window_rect.dart
 new file mode 100644
 index 0000000..2629270
@@ -1527,6 +1832,107 @@ index 7ef05f8..cf1d60a 100644
          } else {
            final pager = NotificationListener<ScrollNotification>(
              onNotification: (notification) {
+diff --git a/plugins/denial_desktop/lib/src/launcher/widgets/home_app_drawer.dart b/plugins/denial_desktop/lib/src/launcher/widgets/home_app_drawer.dart
+index 1ad8816..324fc91 100644
+--- a/plugins/denial_desktop/lib/src/launcher/widgets/home_app_drawer.dart
++++ b/plugins/denial_desktop/lib/src/launcher/widgets/home_app_drawer.dart
+@@ -16,7 +16,8 @@ import 'package:denial_flutter_sdk/applications.dart';
+ import 'package:denial_flutter_sdk/effects.dart';
+ import 'package:denial_flutter_sdk/localization.dart';
+ import 'package:denial_flutter_sdk/motion.dart';
+-import 'package:denial_flutter_sdk/rendering.dart' show CompositedTranslation;
++import 'package:denial_flutter_sdk/rendering.dart'
++    show CompositedTranslation, WindowBackdropCache, WindowBackdropSlice;
+ import 'package:denial_flutter_sdk/shell_theme.dart';
+ import 'package:denial_flutter_sdk/tokens.dart';
+ 
+@@ -360,7 +361,6 @@ class _HomeAppDrawerState extends ConsumerState<HomeAppDrawer>
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final theme = ShellTheme.of(context);
+     final padding = MediaQuery.viewPaddingOf(context);
+     final dpr = MediaQuery.devicePixelRatioOf(context);
+     final apps = _foundFor(_appsFor(context));
+@@ -419,10 +419,8 @@ class _HomeAppDrawerState extends ConsumerState<HomeAppDrawer>
+             child: Semantics(
+               container: true,
+               label: context.l10n.homeDrawerSemantics,
+-              child: ShellBackdropBlur(
+-                separateChild: true,
+-                blur: theme.effectivePanelOpacity < 1.0,
+-                borderRadius: BorderRadius.zero,
++              child: _DrawerFrost(
++                translation: _translation,
+                 // Paint the dark backing inside the scroll viewport via
+                 // DecoratedSliver so the entire drawer foreground (backing +
+                 // icons + labels) lands in RenderViewport's single full-screen
+@@ -787,3 +785,45 @@ class _DrawerTile extends StatelessWidget {
+     );
+   }
+ }
++
++/// The drawer's frost: the wallpaper frosted once, drawn in place while the
++/// drawer slides over it. Filtering the live scene instead costs a
++/// full-screen blur on every frame; that remains only until a frost exists.
++class _DrawerFrost extends StatelessWidget {
++  const _DrawerFrost({required this.translation, required this.child});
++
++  final Listenable translation;
++  final Widget child;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = context.shellTheme;
++    final cache = theme.effectivePanelOpacity < 1.0
++        ? WindowBackdropCache.maybeOf(context)
++        : null;
++    if (cache == null) {
++      return ShellBackdropBlur(
++        separateChild: true,
++        blur: theme.effectivePanelOpacity < 1.0,
++        borderRadius: BorderRadius.zero,
++        child: child,
++      );
++    }
++    return Stack(
++      fit: StackFit.expand,
++      children: [
++        WindowBackdropCache(
++          backdrop: cache.backdrop,
++          motion: translation,
++          child: Builder(
++            builder: (context) => WindowBackdropSlice(
++              cache: WindowBackdropCache.maybeOf(context)!,
++              glass: theme.windowGlassShading,
++            ),
++          ),
++        ),
++        child,
++      ],
++    );
++  }
++}
+diff --git a/plugins/denial_desktop/lib/src/state/mobile_quick_tile_layout.dart b/plugins/denial_desktop/lib/src/state/mobile_quick_tile_layout.dart
+index 4c6f1ef..3bce20c 100644
+--- a/plugins/denial_desktop/lib/src/state/mobile_quick_tile_layout.dart
++++ b/plugins/denial_desktop/lib/src/state/mobile_quick_tile_layout.dart
+@@ -21,6 +21,7 @@ abstract final class MobileQuickTileIds {
+   static const String media = 'builtin:media';
+   static const String saturation = 'builtin:saturation';
+   static const String nightLight = 'builtin:night_light';
++  static const String stats = 'builtin:stats';
+ 
+   static const Set<String> all = <String>{
+     wifi,
+@@ -39,6 +40,7 @@ abstract final class MobileQuickTileIds {
+     media,
+     saturation,
+     nightLight,
++    stats,
+   };
+ 
+   /// Built-in tiles that start disabled (below the edit divider) until the
 diff --git a/plugins/denial_desktop/lib/src/state/osk_shape.dart b/plugins/denial_desktop/lib/src/state/osk_shape.dart
 index b0089f7..9ed3dd5 100644
 --- a/plugins/denial_desktop/lib/src/state/osk_shape.dart
@@ -1553,6 +1959,327 @@ index b0089f7..9ed3dd5 100644
 +    numbers: oskLook.value.has(OskOption.numberRow),
 +  );
  });
+diff --git a/plugins/denial_desktop/lib/src/state/phone_stats.dart b/plugins/denial_desktop/lib/src/state/phone_stats.dart
+new file mode 100644
+index 0000000..b5883a4
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/state/phone_stats.dart
+@@ -0,0 +1,315 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++import 'dart:isolate';
++
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++/// Whether the overlay with speeds and load shows, where, and how much of it.
++class PhoneStatsView {
++  const PhoneStatsView({
++    this.on = false,
++    this.full = true,
++    this.x = 0,
++    this.y = 0,
++  });
++
++  final bool on;
++  final bool full;
++
++  /// Place between the edges, 0 to 1.
++  final double x;
++  final double y;
++
++  PhoneStatsView having({bool? on, bool? full, double? x, double? y}) =>
++      PhoneStatsView(
++        on: on ?? this.on,
++        full: full ?? this.full,
++        x: x ?? this.x,
++        y: y ?? this.y,
++      );
++
++  Map<String, Object> toJson() => {'on': on, 'full': full, 'x': x, 'y': y};
++
++  static PhoneStatsView parse(String text) {
++    try {
++      final map = jsonDecode(text) as Map<String, dynamic>;
++      double part(String key) =>
++          ((map[key] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0).toDouble();
++      return PhoneStatsView(
++        on: map['on'] == true,
++        full: map['full'] != false,
++        x: part('x'),
++        y: part('y'),
++      );
++    } on Object {
++      return const PhoneStatsView();
++    }
++  }
++}
++
++final phoneStatsProvider = NotifierProvider<PhoneStatsNotifier, PhoneStatsView>(
++  PhoneStatsNotifier.new,
++);
++
++class PhoneStatsNotifier extends Notifier<PhoneStatsView> {
++  static File? get _file {
++    final home = Platform.environment['HOME'];
++    if (home == null) return null;
++    final config = Platform.environment['XDG_CONFIG_HOME'];
++    final base = config == null || config.isEmpty ? '$home/.config' : config;
++    return File('$base/denial/stats-overlay.json');
++  }
++
++  @override
++  PhoneStatsView build() {
++    try {
++      return PhoneStatsView.parse(_file!.readAsStringSync());
++    } on Object {
++      return const PhoneStatsView();
++    }
++  }
++
++  void toggle() => _set(state.having(on: !state.on));
++  void toggleFull() => _set(state.having(full: !state.full));
++  void place(double x, double y) => _set(state.having(x: x, y: y));
++
++  void _set(PhoneStatsView next) {
++    state = next;
++    final file = _file;
++    if (file == null) return;
++    unawaited(
++      file.writeAsString(jsonEncode(next.toJson())).then((_) {}, onError: (_) {}),
++    );
++  }
++}
++
++/// One reading. Values that the system does not offer are null.
++class PhoneStats {
++  const PhoneStats({
++    this.cpu,
++    this.cpuMhz = const [],
++    this.gpu,
++    this.gpuMhz,
++    this.memoryUsed,
++    this.memoryAll,
++    this.degrees,
++    this.milliamps,
++  });
++
++  /// Load, 0 to 100.
++  final int? cpu;
++  final int? gpu;
++
++  /// Speed of each group of cores, slowest group first.
++  final List<int> cpuMhz;
++  final int? gpuMhz;
++
++  /// In GB.
++  final double? memoryUsed;
++  final double? memoryAll;
++  final int? degrees;
++
++  /// Into the battery, or out of it when negative.
++  final int? milliamps;
++}
++
++/// Reads the system once a second, away from the thread that draws.
++class PhoneStatsReader {
++  PhoneStatsReader(this._tell) {
++    _port.listen((message) {
++      if (message is PhoneStats && !_closed) _tell(message);
++    });
++    unawaited(_start());
++  }
++
++  final void Function(PhoneStats) _tell;
++  final ReceivePort _port = ReceivePort();
++  Isolate? _isolate;
++  bool _closed = false;
++
++  Future<void> _start() async {
++    try {
++      final isolate = await Isolate.spawn(
++        _run,
++        _port.sendPort,
++        debugName: 'phone stats',
++      );
++      if (_closed) {
++        isolate.kill(priority: Isolate.immediate);
++        PhoneStatsSource.countGraphicsTime(on: false);
++      } else {
++        _isolate = isolate;
++      }
++    } on Object {
++      close();
++    }
++  }
++
++  void close() {
++    if (_closed) return;
++    _closed = true;
++    _port.close();
++    _isolate?.kill(priority: Isolate.immediate);
++    PhoneStatsSource.countGraphicsTime(on: false);
++  }
++
++  static void _run(SendPort out) {
++    PhoneStatsSource.countGraphicsTime(on: true);
++    final source = PhoneStatsSource()..read();
++    Timer.periodic(const Duration(seconds: 1), (_) => out.send(source.read()));
++  }
++}
++
++class PhoneStatsSource {
++  PhoneStatsSource() {
++    _gpu = _find('/sys/class/devfreq', (name) => name.endsWith('.gpu'));
++    _policies = _list('/sys/devices/system/cpu/cpufreq')
++      ..removeWhere((path) => !path.contains('policy'))
++      ..sort();
++  }
++
++  String? _gpu;
++  late final List<String> _policies;
++  (int, int)? _cpuBefore;
++  final Map<String, int> _workBefore = {};
++  int? _workAt;
++  int _round = 0;
++  List<String> _drawing = const [];
++
++  static String? _text(String path) {
++    try {
++      return File(path).readAsStringSync();
++    } on FileSystemException {
++      return null;
++    }
++  }
++
++  static int? _number(String path) => int.tryParse(_text(path)?.trim() ?? '');
++
++  static List<String> _list(String path) {
++    try {
++      return [for (final entry in Directory(path).listSync()) entry.path];
++    } on FileSystemException {
++      return [];
++    }
++  }
++
++  static String? _find(String path, bool Function(String name) fits) {
++    for (final entry in _list(path)) {
++      if (fits(entry.split('/').last)) return entry;
++    }
++    return null;
++  }
++
++  /// The graphics chip only counts its working time while asked to.
++  static void countGraphicsTime({required bool on}) {
++    final gpu = _find('/sys/class/devfreq', (name) => name.endsWith('.gpu'));
++    try {
++      if (gpu != null) {
++        File('$gpu/device/profiling').writeAsStringSync(on ? '1' : '0');
++      }
++    } on FileSystemException {
++      // Without the permission there is no load to show.
++    }
++  }
++
++  PhoneStats read() {
++    final memory = _memory();
++    final heat = _number('/sys/class/thermal/thermal_zone0/temp');
++    final current = _number('/sys/class/power_supply/battery/current_now');
++    final speed = _gpu == null ? null : _number('$_gpu/cur_freq');
++    return PhoneStats(
++      cpu: _cpuLoad(),
++      cpuMhz: [
++        for (final policy in _policies)
++          if (_number('$policy/scaling_cur_freq') case final khz?) khz ~/ 1000,
++      ],
++      gpu: _gpuLoad(),
++      gpuMhz: speed == null ? null : speed ~/ 1000000,
++      memoryUsed: memory?.$1,
++      memoryAll: memory?.$2,
++      degrees: heat == null ? null : (heat / 1000).round(),
++      milliamps: current == null ? null : (current / 1000).round(),
++    );
++  }
++
++  int? _cpuLoad() {
++    final now = cpuTimes(_text('/proc/stat') ?? '');
++    final before = _cpuBefore;
++    _cpuBefore = now;
++    if (now == null || before == null || now.$2 <= before.$2) return null;
++    return (100 * (now.$1 - before.$1) / (now.$2 - before.$2))
++        .round()
++        .clamp(0, 100);
++  }
++
++  /// Working and total time from the first line of /proc/stat.
++  static (int, int)? cpuTimes(String text) {
++    final parts = text.split('\n').first.split(RegExp(r'\s+'));
++    if (parts.length < 9 || parts.first != 'cpu') return null;
++    final times = [for (final part in parts.skip(1).take(8)) int.parse(part)];
++    final all = times.reduce((a, b) => a + b);
++    return (all - times[3] - times[4], all);
++  }
++
++  static (double, double)? _memory() {
++    final text = _text('/proc/meminfo') ?? '';
++    int? line(String name) => int.tryParse(
++      RegExp('^$name:\\s+(\\d+)', multiLine: true).firstMatch(text)?[1] ?? '',
++    );
++    final all = line('MemTotal');
++    final free = line('MemAvailable');
++    if (all == null || free == null) return null;
++    return ((all - free) / 1048576, all / 1048576);
++  }
++
++  int? _gpuLoad() {
++    if (_round++ % 5 == 0) _drawing = _programsThatDraw();
++    final at = DateTime.now().microsecondsSinceEpoch;
++    final work = <String, int>{};
++    for (final program in _drawing) {
++      for (final file in _list('$program/fdinfo')) {
++        final found = graphicsTimes(_text(file) ?? '');
++        if (found != null) work[found.$1] = found.$2;
++      }
++    }
++    final since = _workAt;
++    _workAt = at;
++    var spent = 0;
++    for (final MapEntry(key: client, value: time) in work.entries) {
++      final before = _workBefore[client];
++      if (before != null && time > before) spent += time - before;
++    }
++    _workBefore
++      ..clear()
++      ..addAll(work);
++    if (since == null || work.isEmpty || at <= since) return null;
++    return (spent / 10 / (at - since)).round().clamp(0, 100);
++  }
++
++  static List<String> _programsThatDraw() => [
++    for (final path in _list('/proc'))
++      if (int.tryParse(path.split('/').last) != null && _draws(path)) path,
++  ];
++
++  static bool _draws(String program) {
++    for (final path in _list('$program/fd')) {
++      try {
++        if (Link(path).targetSync().startsWith('/dev/dri/render')) return true;
++      } on FileSystemException {
++        // Closed in the meantime.
++      }
++    }
++    return false;
++  }
++
++  /// A program's number at the graphics chip and its working time in ns.
++  static (String, int)? graphicsTimes(String text) {
++    String? line(String name) =>
++        RegExp('^$name:\\s*(\\d+)', multiLine: true).firstMatch(text)?[1];
++    final client = line('drm-client-id');
++    final time = line('drm-engine-fragment');
++    return client == null || time == null ? null : (client, int.parse(time));
++  }
++}
 diff --git a/plugins/denial_desktop/lib/src/state/phone_usb.dart b/plugins/denial_desktop/lib/src/state/phone_usb.dart
 new file mode 100644
 index 0000000..8c7ddb0
@@ -2442,7 +3169,7 @@ index 8ce4087..2d6b1ba 100644
                      _portrait(context),
                  ],
 diff --git a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_layer.dart b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_layer.dart
-index 0a7fc03..ff9b31d 100644
+index 0a7fc03..1fb64bf 100644
 --- a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_layer.dart
 +++ b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_layer.dart
 @@ -57,6 +57,7 @@ import '../../state/notification_groups.dart';
@@ -2461,6 +3188,104 @@ index 0a7fc03..ff9b31d 100644
  part 'lock_authentication_panels.dart';
  part 'lock_pin_stage.dart';
  part 'lock_screen_editor.dart';
+@@ -381,6 +383,20 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
+           final desktop =
+               shellProfile == ReferenceShellProfile.desktop ||
+               outputs.length > 1;
++          final entrance =
++              !ambientOnly &&
++              desktop &&
++              widget.animateDesktopEntrance &&
++              animateEntrance &&
++              !MediaQuery.disableAnimationsOf(context);
++          // Several screens fade one by one: a single layer over the whole
++          // desk, at the density of its densest screen, takes hundreds of
++          // megabytes.
++          Widget fade(Widget child) => ambientOnly
++              ? FadeSnapshot(opacity: _reveal, child: child)
++              : entrance
++              ? _DesktopLockEntrance(animation: _entrance, child: child)
++              : child;
+           late final Widget scene;
+           if (outputs.length <= 1) {
+             scene = Stack(
+@@ -441,7 +457,7 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
+             scene = Stack(
+               fit: StackFit.expand,
+               children: [
+-                if (!hasAtlasGaps)
++                if (!hasAtlasGaps && !ambientOnly)
+                   CustomPaint(
+                     painter: _LockFillPainter(
+                       color: context.shellColors.background,
+@@ -460,19 +476,21 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
+                           padding: EdgeInsets.zero,
+                           viewPadding: EdgeInsets.zero,
+                         ),
+-                        child: Stack(
+-                          fit: StackFit.expand,
+-                          children: [
+-                            _LockBackdrop(output: entry.output),
+-                            _LockScreenPane(
+-                              key: ValueKey<int>(entry.output.monitorId),
+-                              unlockProgress: widget.unlockProgress,
+-                              authenticationEnabled:
+-                                  entry.output.monitorId ==
+-                                  authenticationMonitorId,
+-                              desktop: true,
+-                            ),
+-                          ],
++                        child: fade(
++                          Stack(
++                            fit: StackFit.expand,
++                            children: [
++                              _LockBackdrop(output: entry.output),
++                              _LockScreenPane(
++                                key: ValueKey<int>(entry.output.monitorId),
++                                unlockProgress: widget.unlockProgress,
++                                authenticationEnabled:
++                                    entry.output.monitorId ==
++                                    authenticationMonitorId,
++                                desktop: true,
++                              ),
++                            ],
++                          ),
+                         ),
+                       ),
+                     ),
+@@ -480,27 +498,18 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
+               ],
+             );
+           }
++          final shown = outputs.length > 1 ? scene : fade(scene);
+           if (ambientOnly) {
+             // Hidden, it is laid out and keeps its images, but neither
+             // paints, animates nor takes touches.
+             return IgnorePointer(
+               ignoring: !_revealed,
+-              child: TickerMode(
+-                enabled: _revealed,
+-                child: FadeSnapshot(opacity: _reveal, child: scene),
+-              ),
++              child: TickerMode(enabled: _revealed, child: shown),
+             );
+           }
+-          if (!desktop) {
+-            return FadeSnapshot(opacity: _reveal, child: scene);
+-          }
+-          if (!widget.animateDesktopEntrance ||
+-              !desktop ||
+-              !animateEntrance ||
+-              MediaQuery.disableAnimationsOf(context)) {
+-            return scene;
+-          }
+-          return _DesktopLockEntrance(animation: _entrance, child: scene);
++          return desktop
++              ? shown
++              : FadeSnapshot(opacity: _reveal, child: scene);
+         },
+       ),
+     );
 diff --git a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_pane.dart b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_pane.dart
 index 54e02a2..e52437b 100644
 --- a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_pane.dart
@@ -5816,3 +6641,52 @@ index 0000000..3c775be
 +    );
 +  }
 +}
+diff --git a/plugins/denial_desktop/lib/src/widgets/shade/quick_settings_panel.dart b/plugins/denial_desktop/lib/src/widgets/shade/quick_settings_panel.dart
+index eac1f26..ae6fa22 100644
+--- a/plugins/denial_desktop/lib/src/widgets/shade/quick_settings_panel.dart
++++ b/plugins/denial_desktop/lib/src/widgets/shade/quick_settings_panel.dart
+@@ -18,6 +18,7 @@ import 'package:denial_flutter_sdk/state.dart';
+ import '../../features/default_shell/panel_composition.dart';
+ import '../../state/mobile_quick_tile_edit.dart';
+ import '../../state/mobile_quick_tile_layout.dart';
++import '../../state/phone_stats.dart';
+ import '../../state/phone_triggers.dart';
+ import '../../state/quick_settings.dart';
+ import '../../state/reference_shell_presentation.dart';
+@@ -1202,6 +1203,13 @@ class _QuickSettingsTilesSection extends LiveGatedConsumerWidget {
+         ),
+       );
+     }
++    addItem(
++      const QuickSettingsGridItem(
++        id: MobileQuickTileIds.stats,
++        span: QuickTileSpan.square,
++        child: _StatsQuickTile(),
++      ),
++    );
+     for (final tile in pluginTiles) {
+       if (tile.watch(context, ref) case final state?) {
+         addItem(
+@@ -1484,6 +1492,22 @@ class _NightLightQuickTile extends LiveGatedConsumerWidget {
+   }
+ }
+ 
++class _StatsQuickTile extends LiveGatedConsumerWidget {
++  const _StatsQuickTile();
++
++  @override
++  Widget buildLive(BuildContext context, WidgetRef ref) {
++    final on = ref.watch(phoneStatsProvider.select((view) => view.on));
++    return QuickTile(
++      icon: Icons.speed_rounded,
++      title: 'Statistics',
++      subtitle: on ? context.l10n.commonOn : context.l10n.commonOff,
++      active: on,
++      onTap: ref.read(phoneStatsProvider.notifier).toggle,
++    );
++  }
++}
++
+ class _TriggerPointsQuickTile extends LiveGatedConsumerWidget {
+   const _TriggerPointsQuickTile();
+ 

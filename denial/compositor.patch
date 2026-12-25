@@ -66,6 +66,251 @@ index 50ae700..2c418c3 100644
      // A lit screen acts on release while a long press can still come.
      if !events
          .power_button
+diff --git a/compositor/src/bin/deniald/flutter_runtime/platform_dispatch.rs b/compositor/src/bin/deniald/flutter_runtime/platform_dispatch.rs
+index 08479e8..7690ae9 100644
+--- a/compositor/src/bin/deniald/flutter_runtime/platform_dispatch.rs
++++ b/compositor/src/bin/deniald/flutter_runtime/platform_dispatch.rs
+@@ -417,6 +417,7 @@ impl FlutterRuntime {
+         let result = host.shutdown();
+         if result.is_ok() {
+             let _ = self.handler.destroy_targets();
++            self.handler.delete_engine_leftovers();
+         } else {
+             // The leaked EngineHost owns another Arc to this handler. Do not
+             // destroy GL targets or external texture sources that an engine
+diff --git a/compositor/src/bin/deniald/flutter_runtime/renderer/handler.rs b/compositor/src/bin/deniald/flutter_runtime/renderer/handler.rs
+index ada089c..1d79bdf 100644
+--- a/compositor/src/bin/deniald/flutter_runtime/renderer/handler.rs
++++ b/compositor/src/bin/deniald/flutter_runtime/renderer/handler.rs
+@@ -2,6 +2,8 @@
+ 
+ use super::*;
+ 
++#[path = "handler/engine_names.rs"]
++mod engine_names;
+ #[path = "handler/gpu_deadline.rs"]
+ mod gpu_deadline;
+ #[path = "handler/native_client.rs"]
+@@ -2407,6 +2409,33 @@ impl FlutterGlHandler {
+         context.clear_current()
+     }
+ 
++    /// Frees the GL objects a stopped engine left in the share group.
++    pub(in crate::flutter_runtime) fn delete_engine_leftovers(&self) {
++        let mut context = lock(&self.render_context);
++        if !context.is_created() {
++            return;
++        }
++        let Some(raw_context) = context.context.get() else {
++            return;
++        };
++        // SAFETY: the engine has shut down and joined its workers, so the
++        // context is not current on another thread.
++        if let Err(error) = unsafe { raw_context.make_current() } {
++            error!(%error, "could not bind Flutter context to free the engine's GL objects");
++            return;
++        }
++        context.owner = Some(thread::current().id());
++        drop(context);
++        // SAFETY: the engine's render context is current, and it has stopped.
++        let (textures, renderbuffers, buffers) = unsafe { engine_names::delete_leftovers() };
++        if let Ok(gl) = self.ensure_gl() {
++            // SAFETY: the context is current.
++            unsafe { (gl.flush)() };
++        }
++        info!(textures, renderbuffers, buffers, "freed GL objects left by the stopped Flutter engine");
++        lock(&self.render_context).clear_current();
++    }
++
+     pub(in crate::flutter_runtime) fn destroy_retired_external_bindings(&self) {
+         // The flag is a hint in front of the mutex-protected queue. Missing a
+         // concurrent transition here only defers reclamation to the next
+diff --git a/compositor/src/bin/deniald/flutter_runtime/renderer/handler/engine_names.rs b/compositor/src/bin/deniald/flutter_runtime/renderer/handler/engine_names.rs
+new file mode 100644
+index 0000000..b1f8231
+--- /dev/null
++++ b/compositor/src/bin/deniald/flutter_runtime/renderer/handler/engine_names.rs
+@@ -0,0 +1,166 @@
++//! Names of the GL objects the Flutter engine creates.
++//!
++//! The engine's contexts share their objects with the compositor's context,
++//! so what the engine leaves behind at shutdown would stay allocated for as
++//! long as the compositor runs. Every engine restart, such as one for a screen
++//! that comes or goes, would then add several full-size render targets. The
++//! resolver hands the engine these wrappers, and the rest is deleted once the
++//! engine has stopped.
++
++use std::collections::HashSet;
++use std::ffi::c_void;
++use std::sync::atomic::{AtomicPtr, Ordering};
++use std::sync::{LazyLock, Mutex, PoisonError};
++
++use smithay::backend::egl::ffi as egl_ffi;
++
++type Gen = unsafe extern "C" fn(i32, *mut u32);
++type Delete = unsafe extern "C" fn(i32, *const u32);
++
++struct Kind {
++    generate: AtomicPtr<c_void>,
++    delete: AtomicPtr<c_void>,
++    live: LazyLock<Mutex<HashSet<u32>>>,
++}
++
++impl Kind {
++    const fn new() -> Self {
++        Self {
++            generate: AtomicPtr::new(std::ptr::null_mut()),
++            delete: AtomicPtr::new(std::ptr::null_mut()),
++            live: LazyLock::new(|| Mutex::new(HashSet::new())),
++        }
++    }
++
++    /// # Safety
++    /// GL's contract for `glGen*`: `names` holds `count` elements.
++    unsafe fn generate(&self, count: i32, names: *mut u32) {
++        let real = self.generate.load(Ordering::Acquire);
++        if real.is_null() {
++            return;
++        }
++        // SAFETY: `real` is the driver's entry point stored by `wrap`.
++        unsafe { std::mem::transmute::<*mut c_void, Gen>(real)(count, names) };
++        if count > 0 && !names.is_null() {
++            // SAFETY: the driver just wrote `count` names there.
++            let names = unsafe { std::slice::from_raw_parts(names, count as usize) };
++            let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
++            live.extend(names.iter().copied().filter(|name| *name != 0));
++        }
++    }
++
++    /// # Safety
++    /// GL's contract for `glDelete*`: `names` holds `count` elements.
++    unsafe fn delete(&self, count: i32, names: *const u32) {
++        let real = self.delete.load(Ordering::Acquire);
++        if real.is_null() {
++            return;
++        }
++        // SAFETY: a query of the calling thread's state, without arguments.
++        if unsafe { egl_ffi::egl::GetCurrentContext() }.is_null() {
++            // The driver ignores the call without a context, which happens
++            // while the engine shuts down: the names stay for later.
++            return;
++        }
++        if count > 0 && !names.is_null() {
++            // Forgotten before the driver may hand the name out again.
++            // SAFETY: the caller passes `count` names.
++            let names = unsafe { std::slice::from_raw_parts(names, count as usize) };
++            let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
++            for name in names {
++                live.remove(name);
++            }
++        }
++        // SAFETY: `real` is the driver's entry point stored by `wrap`.
++        unsafe { std::mem::transmute::<*mut c_void, Delete>(real)(count, names) };
++    }
++
++    /// # Safety
++    /// A context of the share group is current and no engine is running.
++    unsafe fn delete_rest(&self) -> usize {
++        let names: Vec<u32> = self
++            .live
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .drain()
++            .collect();
++        let real = self.delete.load(Ordering::Acquire);
++        if names.is_empty() || real.is_null() {
++            return 0;
++        }
++        // SAFETY: as above; the names were generated by the engine.
++        unsafe {
++            std::mem::transmute::<*mut c_void, Delete>(real)(names.len() as i32, names.as_ptr());
++        }
++        names.len()
++    }
++}
++
++static TEXTURES: Kind = Kind::new();
++static RENDERBUFFERS: Kind = Kind::new();
++static BUFFERS: Kind = Kind::new();
++
++unsafe extern "C" fn gen_textures(count: i32, names: *mut u32) {
++    // SAFETY: passed through from the engine.
++    unsafe { TEXTURES.generate(count, names) }
++}
++unsafe extern "C" fn delete_textures(count: i32, names: *const u32) {
++    // SAFETY: passed through from the engine.
++    unsafe { TEXTURES.delete(count, names) }
++}
++unsafe extern "C" fn gen_renderbuffers(count: i32, names: *mut u32) {
++    // SAFETY: passed through from the engine.
++    unsafe { RENDERBUFFERS.generate(count, names) }
++}
++unsafe extern "C" fn delete_renderbuffers(count: i32, names: *const u32) {
++    // SAFETY: passed through from the engine.
++    unsafe { RENDERBUFFERS.delete(count, names) }
++}
++unsafe extern "C" fn gen_buffers(count: i32, names: *mut u32) {
++    // SAFETY: passed through from the engine.
++    unsafe { BUFFERS.generate(count, names) }
++}
++unsafe extern "C" fn delete_buffers(count: i32, names: *const u32) {
++    // SAFETY: passed through from the engine.
++    unsafe { BUFFERS.delete(count, names) }
++}
++
++/// The pointer the engine gets for `name`, whose driver entry point is `real`.
++pub(super) fn wrap(name: &str, real: *mut c_void) -> *mut c_void {
++    if real.is_null() {
++        return real;
++    }
++    let (slot, wrapper) = match name {
++        "glGenTextures" => (&TEXTURES.generate, gen_textures as Gen as *mut c_void),
++        "glDeleteTextures" => (&TEXTURES.delete, delete_textures as Delete as *mut c_void),
++        "glGenRenderbuffers" => (
++            &RENDERBUFFERS.generate,
++            gen_renderbuffers as Gen as *mut c_void,
++        ),
++        "glDeleteRenderbuffers" => (
++            &RENDERBUFFERS.delete,
++            delete_renderbuffers as Delete as *mut c_void,
++        ),
++        "glGenBuffers" => (&BUFFERS.generate, gen_buffers as Gen as *mut c_void),
++        "glDeleteBuffers" => (&BUFFERS.delete, delete_buffers as Delete as *mut c_void),
++        _ => return real,
++    };
++    slot.store(real, Ordering::Release);
++    wrapper
++}
++
++/// Deletes what a stopped engine left behind: textures, renderbuffers, buffers.
++///
++/// # Safety
++/// A context of the engine's share group is current on this thread, and the
++/// engine has shut down and joined its workers.
++pub(super) unsafe fn delete_leftovers() -> (usize, usize, usize) {
++    // SAFETY: the caller's contract.
++    unsafe {
++        (
++            TEXTURES.delete_rest(),
++            RENDERBUFFERS.delete_rest(),
++            BUFFERS.delete_rest(),
++        )
++    }
++}
+diff --git a/compositor/src/bin/deniald/flutter_runtime/renderer/handler/open_gl.rs b/compositor/src/bin/deniald/flutter_runtime/renderer/handler/open_gl.rs
+index fa6c939..068e176 100644
+--- a/compositor/src/bin/deniald/flutter_runtime/renderer/handler/open_gl.rs
++++ b/compositor/src/bin/deniald/flutter_runtime/renderer/handler/open_gl.rs
+@@ -1414,7 +1414,8 @@ impl OpenGlHandler for FlutterGlHandler {
+         };
+         // SAFETY: Flutter asks for procedures while one of our EGL contexts is
+         // current on the calling engine thread.
+-        unsafe { get_proc_address(name).cast_mut() }
++        let real = unsafe { get_proc_address(name).cast_mut() };
++        super::engine_names::wrap(name, real)
+     }
+ 
+     fn external_texture_callback_may_modify_gl(&self, texture_id: i64) -> bool {
 diff --git a/compositor/src/bin/deniald/output_control.rs b/compositor/src/bin/deniald/output_control.rs
 index 7e7f8e1..2349a18 100644
 --- a/compositor/src/bin/deniald/output_control.rs

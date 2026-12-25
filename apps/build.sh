@@ -6,9 +6,13 @@ make_protocol() { wayland-scanner client-header "$2" "$1.h"; wayland-scanner pri
 make_protocol ambient denial-ambient-v1.xml
 make_protocol layer wlr-layer-shell-unstable-v1.xml
 make_protocol xdg $P/stable/xdg-shell/xdg-shell.xml
+make_protocol wlr-screencopy wlr-screencopy-unstable-v1.xml
+make_protocol linux-dmabuf $P/stable/linux-dmabuf/linux-dmabuf-v1.xml
 gcc -O2 -Wall -o aod-art aod-art.c ambient.c layer.c xdg.c -lwayland-client
 gcc -O2 -Wall -shared -fPIC -o gtk-dmabuf-fix.so gtk-dmabuf-fix.c -ldl
 gcc -O2 -Wall -Wno-stringop-overread -o camera-app camera.c $(pkg-config --cflags --libs gtk4 epoxy) -lm
+gcc -O2 -o mirror-send mirror-send.c linux-dmabuf.c wlr-screencopy.c -I. $(pkg-config --cflags libdrm) -lwayland-client -lgbm -lEGL -lGLESv2 -lx264 -lpthread
+install -Dm755 mirror-send /usr/local/lib/a9/mirror-send
 install -Dm755 camera-app /usr/local/lib/a9/camera/camera-app
 install -Dm755 aod-art /usr/local/bin/aod-art
 install -Dm644 gtk-dmabuf-fix.so /usr/local/lib/a9/gtk-dmabuf-fix.so

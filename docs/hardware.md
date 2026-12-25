@@ -13,6 +13,7 @@ MediaTek MT6771 (Helio P60), which is close enough to the MT8183 that much of ma
 | Thermometer | FM78100 at 0x44 | `thermometer`, talks to it directly |
 | Wi-Fi, Bluetooth, FM | MT6631 | MediaTek's driver, moved to 7.3 |
 | Front camera | Sony IMX576 on i2c 4 at 0x10, 24 MP read out as 6 | `imx576`, written for this phone; receiver and memory writer from cosmo-linux618 |
+| Small camera, back | GalaxyCore GC2375 on i2c 4 at 0x17, 2 MP | `gc2375` from linux-perpetua, with two more supplies |
 | Fingerprint sensor | Sunwave 8273, on plain pins | `finger/touch.py`, talks to it directly |
 | Storage | UFS | ufs-mediatek, changed |
 
@@ -28,11 +29,11 @@ MediaTek MT6771 (Helio P60), which is close enough to the MT8183 that much of ma
 - **The fingerprint sensor** is used as a touch pad: the program only learns that something touches it and where the finger left first. It never reads a picture of a finger, so it cannot unlock anything.
 - **GTK 4 programs were slow** because of shadows. `gtk.css` switches them off: 21 ms a picture instead of 53.
 - **GTK 4.18 programs crash** on Denial 0.7's newer graphics protocol. `apps/gtk-dmabuf-fix.c` lowers the version they are offered.
-- **Debian 13's Mesa (25.0) crashed** while drawing now and then. Mesa 26.1.6 has not, so far. It is not included here; `/etc/denial/session.conf` uses it if it is in `/opt/mesa-26.1.6` and the file `/etc/denial/new-mesa` exists.
+- **Debian 13's Mesa (25.0) crashed** while drawing now and then. Mesa 26.1.6 has not, so far. The patched build in `graphics/` goes to `/opt/mesa-a9`; `/etc/denial/session.conf` uses it if the file `/etc/denial/new-mesa` exists.
 
 ## The cameras
 
-Android keeps what it knows about them in the partition `teksunhw` and in its kernel. A sensor of the Sony IMX586 family, 16 MP and two small ones are on the back; only the front camera has a driver here.
+Android keeps what it knows about them in the partition `teksunhw` and in its kernel. A sensor of the Sony IMX586 family, 16 MP and two small ones are on the back. The front camera and the first small one have drivers here.
 
 | Camera | Reset | Power down | Analogue supply | Digital supply | Clock |
 |---|---|---|---|---|---|
@@ -44,7 +45,11 @@ Android keeps what it knows about them in the partition `teksunhw` and in its ke
 
 The numbers are GPIOs. GPIO 178 (low: front) and GPIO 175 (low: ultrawide) choose which camera is on the shared data lines. Each small camera shares its analogue supply with a large one, so switching it on puts that voltage on both.
 
-The chip's own picture processor is not used. `apps/camera.c` gets the raw picture and does colour, brightness and noise on the graphics chip. The sensor has power only while the app is in front.
+**The first small camera** is a GC2375 and hangs on the same i2c bus, clock and data lines as the front one. `camera-setup front` or `camera-setup small` chooses between them, and the receiver sets GPIO 178. Its register table comes from Android's kernel and is loaded from `/lib/firmware/a9/gc2375.bin`.
+
+**The second small camera** never answered on the tested phone. Every address on its bus was tried with every order of supplies, reset and power down that Android's record allows, with and without the digital supply. The phone has been opened and two other cameras are broken, so it may work on yours. `teksunhw` names gc2385, ov02b and bf2253 for that place.
+
+The chip's own picture processor is not used. `apps/camera.c` gets the raw picture and does colour, brightness and noise on the graphics chip. A sensor has power only while the app is in front.
 
 ## Write protection
 

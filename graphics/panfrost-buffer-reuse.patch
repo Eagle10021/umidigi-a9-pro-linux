@@ -1,0 +1,27 @@
+--- a/src/gallium/drivers/panfrost/pan_bo.c
++++ b/src/gallium/drivers/panfrost/pan_bo.c
+@@ -208,6 +208,12 @@
+       if (panfrost_bo_size(entry) < size || entry->flags != flags)
+          continue;
+ 
++      /* The last bucket holds every large size. A full-screen texture in a
++       * BO made for a multisampled layer of a whole desk wastes most of it,
++       * and keeps it from ever being evicted. */
++      if (size >= 1024 * 1024 && panfrost_bo_size(entry) / 2 > size)
++         continue;
++
+       /* If the oldest BO in the cache is busy, likely so is
+        * everything newer, so bail. */
+       if (!panfrost_bo_wait(entry, dontwait ? 0 : INT64_MAX, true))
+@@ -266,6 +272,11 @@
+    if (bo->flags & PAN_BO_SHARED || dev->debug & PAN_DBG_NO_CACHE)
+       return false;
+ 
++   /* Eviction only runs when another BO is put here, so an idle desktop would
++    * hold on to layers of a hundred megabytes. */
++   if (panfrost_bo_size(bo) > 48 * 1024 * 1024)
++      return false;
++
+    /* Must be first */
+    pthread_mutex_lock(&dev->bo_cache.lock);
+ 

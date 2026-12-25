@@ -10,7 +10,7 @@
 - The Linux kernel, [Debian](https://www.debian.org), [BusyBox](https://busybox.net), [uMTP-Responder](https://github.com/viveris/uMTP-Responder), [PipeWire](https://pipewire.org), [GTK](https://gtk.org) and [libadwaita](https://gnome.pages.gitlab.gnome.org/libadwaita/).
 - [mtkclient](https://github.com/bkerler/mtkclient), which makes a phone like this recoverable.
 
-**Protocols**, each with its own licence in the file: wlr-layer-shell by the [wlroots](https://gitlab.freedesktop.org/wlroots/wlr-protocols) authors, denial-ambient by Denial.
+**Protocols**, each with its own licence in the file: wlr-layer-shell and wlr-screencopy by the [wlroots](https://gitlab.freedesktop.org/wlroots/wlr-protocols) authors, denial-ambient by Denial.
 
 **Look**
 - Wallpaper in the screenshots: Claude Monet, *Spring Flowers*, 1864. [The Cleveland Museum of Art](https://clevelandart.org/art/1953.155), Gift of the Hanna Fund, 1953.155. CC0.

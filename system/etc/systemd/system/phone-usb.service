@@ -3,6 +3,8 @@ Description=What the cable is used for, and who charges
 After=NetworkManager.service
 
 [Service]
+# The USB-C port as a dock's computer side, and sound over USB. The kernel has to match, else the port stays a device
+ExecStartPre=-/bin/sh -c 'cd /usr/local/lib/a9 && for m in tcpci_mt6370 snd-hwdep snd-rawmidi snd-usbmidi-lib snd-usb-audio; do grep -q "^$$(echo $$m | tr - _) " /proc/modules || insmod $$m.ko; done'
 ExecStart=/usr/local/sbin/phone-usb run
 ExecStopPost=-/usr/sbin/nft delete table inet phone_usb
 Restart=on-failure

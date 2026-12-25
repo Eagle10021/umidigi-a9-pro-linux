@@ -6,6 +6,8 @@ The big steps first, then what changed in each version.
 
 | When | What |
 |:--|:--|
+| 24 December 2026, 21:42 | First picture from a camera on the back, a small one with 2 MP |
+| 24 December 2026, evening | A tablet becomes the phone's second screen, over Wi-Fi |
 | 24 December 2026, 20:13 | Graphics at 698 MHz, the most the chip accepts. Android ran it at 640 |
 | 24 December 2026, evening | First photo with the front camera |
 | 24 December 2026, 17:11 | Deep sleep passes its battery test, up to 16 minutes at a time |
@@ -21,7 +23,7 @@ The big steps first, then what changed in each version.
 | 23 December 2026, 14:12 | Debian and Denial run from an SD card |
 | 23 December 2026 | Linux starts on the phone and shows a picture |
 
-**Still ahead:** a desktop on a second screen, docks with keyboard and mouse, unlocking with a finger, the two small cameras on the back, and FM radio.
+**Still ahead:** a test with a real dock, wireless TVs, unlocking with a finger, and FM radio.
 
 ## Not released yet
 
@@ -30,6 +32,10 @@ These are in the repository, but not in a download.
 ### Added
 
 - **Front camera:** a driver, and an app with a timer and brightness by a tap.
+- **Small camera on the back:** a button in the Camera app switches to it. Photos of 1200 x 1600, live view at 30 pictures a second.
+- **Second screen:** the desktop on a tablet or another device over the network, with touch.
+- **Docks:** the kernel can now use a USB-C dock with keyboard, mouse, network and sound. Not tested with a real one yet.
+- **Statistics on the screen:** clocks, load, temperature and memory, from a tile in the quick settings.
 - **Store** that shows the apps from Flathub that fit a phone.
 - **Fingerprint sensor as a touch pad:** swipes, taps and holds do what you choose in Settings.
 - **Power button pressed twice** does what you choose, as the side button already did.
@@ -40,6 +46,7 @@ These are in the repository, but not in a download.
 
 ### Changed
 
+- Several screens no longer fill the memory. The shell's leftovers are freed, and a patch for the graphics driver stops it from holding on to very large buffers.
 - The graphics chip runs at up to 698 MHz, up from 640.
 - Gestures bring an app that is already open to the front instead of starting it again.
 - Deep sleep is safer to try: it has now passed a test on battery. It is still off until you switch it on.

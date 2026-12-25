@@ -13,6 +13,7 @@ bnep
 btif
 cfg80211
 da280
+gc2375
 hci_stp
 hidp
 imx576
@@ -32,9 +33,14 @@ mxc4005
 regulator-haptic
 rfcomm
 rfkill
+snd-hwdep
+snd-rawmidi
+snd-usb-audio
+snd-usbmidi-lib
 st_accel
 st_accel_i2c
 stk3310
+tcpci_mt6370
 v4l2-cci
 videobuf2-common
 videobuf2-dma-contig

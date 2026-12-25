@@ -4,3 +4,8 @@ linux/
 __pycache__/
 boot/animation/letters.h
 apps/icons/out/
+
+/graphics/mesa-26.1.6/
+/graphics/b-*/
+/graphics/tools/
+/graphics/out/

@@ -19,16 +19,27 @@
 #include <math.h>
 #include <sys/ioctl.h>
 
-#define W 2880
-#define H 2156
 #define BUFFERS 7
 #define BURST 4			/* frames merged into one photo */
 #define SW 64			/* size of the picture brightness and colour are measured on */
 #define SH 48
 #define BLACK (16.0f / 255)
-#define LINES_30 2179		/* longest exposure at 30 pictures a second */
-#define LINES_MAX 4358		/* in the dark, at 15 */
-#define FRAME_LINES 2227
+
+static const struct lens {
+	const char *sensor, *setup;	/* driver name, and the word camera-setup knows it by */
+	int w, h;
+	int lines_30, lines_max;	/* longest exposure at 30 pictures a second, and in the dark */
+	int frame_lines;
+	int flash;			/* lines in 1/120 s, one flash of a lamp */
+	float most;			/* highest gain */
+	gboolean mirror;		/* the preview of a camera facing the user is a mirror */
+} lenses[] = {
+	{ "imx576", "front", 2880, 2156, 2179, 4358, 2227, 548, 16, TRUE },
+	{ "gc2375", "small", 1600, 1200, 1224, 1224, 1240, 312, 8, FALSE },
+}, *lens = lenses;
+
+#define W (lens->w)
+#define H (lens->h)
 
 static struct {
 	int video, sensor, facing;
@@ -52,7 +63,7 @@ static struct {
 	gint64 since;
 } c = { .video = -1, .sensor = -1, .now = -1, .before = -1, .wb = { 1.9f, 1, 1.9f }, .level = 1, .gain = 1, .lines = 1500, .mx = -1 };
 
-static GtkWidget *window, *area, *shutter, *thumb, *timer_button, *countdown, *note, *bright, *ring;
+static GtkWidget *window, *area, *shutter, *thumb, *timer_button, *flip_button, *countdown, *note, *bright, *ring;
 
 /* ---------------------------------------------------------------- camera */
 
@@ -131,11 +142,12 @@ static gboolean frame_ready(int fd, GIOCondition cond, gpointer data)
 
 static void set_exposure(void)
 {
-	int extra = MAX(0, c.lines - LINES_30);
+	int extra = MAX(0, c.lines - lens->lines_30);
 
-	control(c.sensor, V4L2_CID_VBLANK, FRAME_LINES + extra - H);
+	control(c.sensor, V4L2_CID_VBLANK, lens->frame_lines + extra - H);
 	control(c.sensor, V4L2_CID_EXPOSURE, c.lines);
-	control(c.sensor, V4L2_CID_ANALOGUE_GAIN, CLAMP((int)(512 - 512 / c.gain + .5f), 0, 480));
+	/* The front camera counts gain as 512 / (512 - n), the small one in 64ths */
+	control(c.sensor, V4L2_CID_ANALOGUE_GAIN, lens == lenses ? CLAMP((int)(512 - 512 / c.gain + .5f), 0, 480) : CLAMP((int)(c.gain * 64), 64, 512));
 }
 
 static const char *camera_open(void)
@@ -143,8 +155,14 @@ static const char *camera_open(void)
 	struct v4l2_format f = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE };
 	struct v4l2_requestbuffers r = { .count = BUFFERS, .type = f.type, .memory = V4L2_MEMORY_MMAP };
 
+	const char *setup[] = { "/usr/local/sbin/camera-setup", lens->setup, NULL };
+	int status = 0;
+
+	/* Joins the chosen sensor to the receiver, which the two cameras share */
+	if (!g_spawn_sync(NULL, (char **)setup, NULL, G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL, NULL, NULL, &status, NULL) || status)
+		return "This camera cannot be switched on. Another app may be using the other one.";
 	c.video = open_by_name("camsv video stream");
-	c.sensor = open_by_name("imx576");
+	c.sensor = open_by_name(lens->sensor);
 	if (c.video < 0 || c.sensor < 0)
 		return "The camera did not start with the phone. Restarting the phone usually helps.";
 	f.fmt.pix_mp.width = W;
@@ -217,18 +235,18 @@ static const char VERTEX[] = HEAD
 /* Colour cells of 2 x 2 dots, and the turn from the upright screen to the camera, which lies on its side */
 #define CELL \
 "uniform sampler2D raw; const float B = 16. / 255.;\n" \
-"vec3 cell(ivec2 q) { q = clamp(q, ivec2(0), ivec2(1439, 1077)) * 2; return max(vec3(texelFetch(raw, q, 0).r,\n" \
+"vec3 cell(ivec2 q) { q = clamp(q, ivec2(0), textureSize(raw, 0) / 2 - 1) * 2; return max(vec3(texelFetch(raw, q, 0).r,\n" \
 " (texelFetch(raw, q + ivec2(1, 0), 0).r + texelFetch(raw, q + ivec2(0, 1), 0).r) * .5, texelFetch(raw, q + 1, 0).r) - B, 0.) / (1. - B); }\n"
 #define TURN "uniform mat2 turn; vec2 there(vec2 p) { return turn * (p - .5) + .5; }\n"
 
 static const char PREVIEW[] = HEAD CELL TURN LOOK
 "in vec2 uv; out vec4 o; uniform float dark;\n"
-"void main() { vec2 p = there(uv) * vec2(1440, 1078) - .5; ivec2 i = ivec2(floor(p)); vec2 f = p - floor(p);\n"
+"void main() { vec2 p = there(uv) * vec2(textureSize(raw, 0) / 2) - .5; ivec2 i = ivec2(floor(p)); vec2 f = p - floor(p);\n"
 " vec3 v = mix(mix(cell(i), cell(i + ivec2(1, 0)), f.x), mix(cell(i + ivec2(0, 1)), cell(i + 1), f.x), f.y); o = vec4(look(v) * dark, 1); }";
 
 static const char STATS[] = HEAD CELL TURN
-"in vec2 uv; out vec4 o; void main() { vec3 s = vec3(0); float full = 0.; ivec2 b = ivec2(gl_FragCoord.xy) * ivec2(1440 / 64, 1078 / 48);\n"
-" for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { vec3 v = cell(b + ivec2(x * 5 + 2, y * 5 + 2)); s += v; full += step(.97, max(v.g, max(v.r, v.b))); }\n"
+"in vec2 uv; out vec4 o; void main() { vec3 s = vec3(0); float full = 0.; ivec2 b = ivec2(gl_FragCoord.xy) * (textureSize(raw, 0) / 2 / ivec2(64, 48));\n"
+" for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { vec3 v = cell(b + (ivec2(x, y) * textureSize(raw, 0) / 576 + 2)); s += v; full += step(.97, max(v.g, max(v.r, v.b))); }\n"
 " o = vec4(s, full) / 16.; }";
 
 /* The noise figures were measured on this phone at gain 8; 1.3e-6 is the rounding to 8 bits.
@@ -236,7 +254,7 @@ static const char STATS[] = HEAD CELL TURN
 static const char MERGE[] = HEAD
 "uniform sampler2D f0, f1, f2, f3; uniform float gain; out float o; const float B = 16. / 255.;\n"
 "float near(sampler2D s, ivec2 p) { float v = 0.; for (int y = -2; y <= 2; y += 2) for (int x = -2; x <= 2; x += 2)\n"
-"  v += texelFetch(s, clamp(p + ivec2(x, y), ivec2(0), ivec2(2879, 2155)), 0).r; return v / 9.; }\n"
+"  v += texelFetch(s, clamp(p + ivec2(x, y), ivec2(0), textureSize(s, 0) - 1), 0).r; return v / 9.; }\n"
 "void main() { ivec2 p = ivec2(gl_FragCoord.xy); float n0 = near(f0, p), sum = texelFetch(f0, p, 0).r, w = 1.;\n"
 " float var = 1.1e-5 * gain * max(n0 - B, 0.) + 2.5e-9 * gain * gain + 1.3e-6; float k = 1. / (var * 1.1);\n"
 " float d, a; d = near(f1, p) - n0; a = exp(-d * d * k); sum += texelFetch(f1, p, 0).r * a; w += a;\n"
@@ -245,7 +263,7 @@ static const char MERGE[] = HEAD
 
 /* Finds the two missing colours of every dot (Malvar, He and Cutler's filters) */
 static const char DEVELOP[] = HEAD LOOK
-"uniform sampler2D raw; out vec4 o; ivec2 p; float t(int x, int y) { return texelFetch(raw, clamp(p + ivec2(x, y), ivec2(0), ivec2(2879, 2155)), 0).r; }\n"
+"uniform sampler2D raw; out vec4 o; ivec2 p; float t(int x, int y) { return texelFetch(raw, clamp(p + ivec2(x, y), ivec2(0), textureSize(raw, 0) - 1), 0).r; }\n"
 "void main() { p = ivec2(gl_FragCoord.xy); float m = t(0, 0), h1 = t(-1, 0) + t(1, 0), v1 = t(0, -1) + t(0, 1), h2 = t(-2, 0) + t(2, 0), v2 = t(0, -2) + t(0, 2),\n"
 "  x = t(-1, -1) + t(1, -1) + t(-1, 1) + t(1, 1);\n"
 " float g = (4. * m + 2. * (h1 + v1) - h2 - v2) / 8., h = (5. * m + 4. * h1 - x - h2 + .5 * v2) / 8., v = (5. * m + 4. * v1 - x - v2 + .5 * h2) / 8., d = (6. * m + 2. * x - 1.5 * (h2 + v2)) / 8.;\n"
@@ -255,10 +273,10 @@ static const char DEVELOP[] = HEAD LOOK
 /* Turns the photo upright, smooths colour specks where brightness is even, and sharpens a little */
 static const char FINISH[] = HEAD TURN
 "uniform sampler2D pic; uniform float soft; in vec2 uv; out vec4 o; const vec3 Y = vec3(.299, .587, .114);\n"
-"void main() { ivec2 p = ivec2(there(uv) * vec2(2880, 2156)); vec3 m = texelFetch(pic, p, 0).rgb; float y = dot(m, Y), n = 0., near = 0.; vec3 s = vec3(0);\n"
-" for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) { vec3 v = texelFetch(pic, clamp(p + ivec2(i, j) * 3, ivec2(0), ivec2(2879, 2155)), 0).rgb;\n"
+"void main() { ivec2 p = ivec2(there(uv) * vec2(textureSize(pic, 0))); vec3 m = texelFetch(pic, p, 0).rgb; float y = dot(m, Y), n = 0., near = 0.; vec3 s = vec3(0);\n"
+" for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) { vec3 v = texelFetch(pic, clamp(p + ivec2(i, j) * 3, ivec2(0), textureSize(pic, 0) - 1), 0).rgb;\n"
 "  float l = dot(v, Y), a = exp(-(l - y) * (l - y) * 260.); s += (v - l) * a; n += a; }\n"
-" for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) near += dot(texelFetch(pic, clamp(p + ivec2(i, j), ivec2(0), ivec2(2879, 2155)), 0).rgb, Y) / 9.;\n"
+" for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) near += dot(texelFetch(pic, clamp(p + ivec2(i, j), ivec2(0), textureSize(pic, 0) - 1), 0).rgb, Y) / 9.;\n"
 " float e = y - near; e = sign(e) * max(abs(e) - soft, 0.); o = vec4(clamp(mix(y, near, clamp(soft * 14., 0., .5)) + e * .8 + mix(m - y, s / n, .85), 0., 1.), 1); }";
 
 static GLuint program(const char *fragment)
@@ -329,6 +347,28 @@ static void draw(int w, int h)
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
+/* Makes the camera's own memory readable for the graphics chip */
+static const char *import_frames(void)
+{
+	EGLDisplay d = eglGetCurrentDisplay();
+
+	glGenTextures(BUFFERS, c.tex);
+	for (int i = 0; i < BUFFERS; i++) {
+		EGLint at[] = { EGL_WIDTH, W, EGL_HEIGHT, H, EGL_LINUX_DRM_FOURCC_EXT, 0x20203852 /* R8 */,
+			EGL_DMA_BUF_PLANE0_FD_EXT, c.fd[i], EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0, EGL_DMA_BUF_PLANE0_PITCH_EXT, W, EGL_NONE };
+		EGLImageKHR im = eglCreateImageKHR(d, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, at);
+
+		if (!im)
+			return "The graphics chip cannot read the camera's memory.";
+		glBindTexture(GL_TEXTURE_2D, c.tex[i]);
+		glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, im);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		eglDestroyImageKHR(d, im);
+	}
+	return NULL;
+}
+
 static void realized(GtkGLArea *a, gpointer data)
 {
 	const char *problem;
@@ -353,25 +393,54 @@ static void realized(GtkGLArea *a, gpointer data)
 	c.finish = program(FINISH);
 	c.sfbo = target(GL_RGBA16F, SW, SH, &c.stex);
 
-	EGLDisplay d = eglGetCurrentDisplay();
-	glGenTextures(BUFFERS, c.tex);
-	for (int i = 0; i < BUFFERS; i++) {
-		EGLint at[] = { EGL_WIDTH, W, EGL_HEIGHT, H, EGL_LINUX_DRM_FOURCC_EXT, 0x20203852 /* R8 */,
-			EGL_DMA_BUF_PLANE0_FD_EXT, c.fd[i], EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0, EGL_DMA_BUF_PLANE0_PITCH_EXT, W, EGL_NONE };
-		EGLImageKHR im = eglCreateImageKHR(d, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, at);
-
-		if (!im) {
-			message("The graphics chip cannot read the camera's memory.");
-			return;
-		}
-		glBindTexture(GL_TEXTURE_2D, c.tex[i]);
-		glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, im);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-		eglDestroyImageKHR(d, im);
+	problem = import_frames();
+	if (problem) {
+		message(problem);
+		return;
 	}
 	c.ready = TRUE;
 	stream(!gtk_window_is_suspended(GTK_WINDOW(window)));
+}
+
+/* Lets go of one camera and takes the other */
+static void flip(void)
+{
+	struct v4l2_requestbuffers r = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, .memory = V4L2_MEMORY_MMAP };
+	const char *problem;
+
+	if (!c.vao || c.want || c.count)
+		return;
+	gtk_gl_area_make_current(GTK_GL_AREA(area));
+	stream(FALSE);
+	c.ready = FALSE;
+	glFinish();
+	glDeleteTextures(BUFFERS, c.tex);
+	for (int i = 0; i < BUFFERS; i++) {
+		if (c.fd[i] > 0)
+			close(c.fd[i]);
+		c.fd[i] = 0;
+	}
+	if (c.video >= 0) {
+		ioctl(c.video, VIDIOC_REQBUFS, &r);
+		close(c.video);
+	}
+	if (c.sensor >= 0)
+		close(c.sensor);
+	c.now = c.before = -1;
+	c.wb[0] = c.wb[2] = 1.9f;
+	c.level = c.gain = 1;
+	c.mx = -1;
+	c.bias = 0;
+	lens = lens == lenses ? lenses + 1 : lenses;
+	c.lines = lens->flash * 2;
+	gtk_widget_set_tooltip_text(flip_button, lens == lenses ? "Use the rear camera" : "Use the front camera");
+	problem = camera_open();
+	if (!problem)
+		problem = import_frames();
+	message(problem);
+	c.ready = !problem;
+	stream(TRUE);
+	gtk_gl_area_queue_render(GTK_GL_AREA(area));
 }
 
 /* Measures a small copy of the frame and moves exposure, gain and white balance towards what it needs */
@@ -389,7 +458,7 @@ static void measure(void)
 	float px = .5f, py = .5f;
 	if (c.mx >= 0) {
 		px = side * (c.my - .5f) + .5f;
-		py = -side * (c.mx - .5f) + .5f;
+		py = (lens->mirror ? -side : side) * (c.mx - .5f) + .5f;
 	}
 	for (int y = 0; y < SH; y++)
 		for (int x = 0; x < SW; x++) {
@@ -421,9 +490,9 @@ static void measure(void)
 	}
 
 	/* Everything together: time x gain x digital level. The darker the place, the darker the picture may stay */
-	float total = c.lines * c.gain * c.level, scene = light / (c.lines * c.gain);
+	float total = c.lines * c.gain * c.level, scene = light / (c.lines * c.gain) * lens->flash / 548;
 	float goal = .20f * CLAMP(powf(scene / 1e-6f, .12f), .62f, 1.f) * exp2f(c.bias);
-	float ask = light > 1e-5f ? goal / scene : total * 4;
+	float ask = light > 1e-5f ? goal / (light / (c.lines * c.gain)) : total * 4;
 
 	if (full > .04f)
 		ask = MIN(ask, total * (1 - MIN(full, .5f)));
@@ -432,16 +501,16 @@ static void measure(void)
 	if (fabsf(change) < .07f && !c.settle)
 		return;
 	total *= exp2f(change * (c.settle ? 1.f : .4f));
-	total = CLAMP(total, 4, LINES_MAX * 16 * 4.f);
+	total = CLAMP(total, 4, lens->lines_max * lens->most * 4);
 	/* Up to 8x gain at full speed first, then longer exposure, then the rest */
-	c.lines = CLAMP(total, 4, LINES_30);
-	/* Lamps flicker at 120 Hz: whole flashes (8.33 ms, 548 lines) avoid stripes */
-	if (c.lines > 548)
-		c.lines = c.lines / 548 * 548;
+	c.lines = CLAMP(total, 4, lens->lines_30);
+	/* Lamps flicker at 120 Hz: whole flashes (8.33 ms) avoid stripes */
+	if (c.lines > lens->flash)
+		c.lines = c.lines / lens->flash * lens->flash;
 	c.gain = CLAMP(total / c.lines, 1, 8);
 	if (total > c.lines * 8.f)
-		c.lines = CLAMP((int)(total / 8) / 548 * 548, c.lines, LINES_MAX);
-	c.gain = CLAMP(total / c.lines, 1, 16);
+		c.lines = CLAMP((int)(total / 8) / lens->flash * lens->flash, c.lines, lens->lines_max);
+	c.gain = CLAMP(total / c.lines, 1, lens->most);
 	c.level = CLAMP(total / (c.lines * c.gain), 1, 4);
 	set_exposure();
 	if (c.settle)
@@ -610,7 +679,7 @@ static gboolean render(GtkGLArea *a, GdkGLContext *ctx, gpointer data)
 	glBindFramebuffer(GL_FRAMEBUFFER, screen);
 	glBindTexture(GL_TEXTURE_2D, c.tex[c.now]);
 	glUseProgram(c.preview);
-	turn(c.preview, TRUE);
+	turn(c.preview, lens->mirror);
 	colours(c.preview);
 	glUniform1f(glGetUniformLocation(c.preview, "dark"), c.want ? .25f : 1.f);
 	draw(gtk_widget_get_width(GTK_WIDGET(a)) * k, gtk_widget_get_height(GTK_WIDGET(a)) * k);
@@ -759,6 +828,12 @@ static gboolean key(GtkEventControllerKey *k, guint v, guint code, GdkModifierTy
 static gboolean closing(GtkWindow *w, gpointer data)
 {
 	stream(FALSE);
+	/* Other apps expect the front camera */
+	if (lens != lenses) {
+		close(c.video);
+		close(c.sensor);
+		g_spawn_command_line_async("/usr/local/sbin/camera-setup front", NULL);
+	}
 	return FALSE;
 }
 
@@ -792,7 +867,8 @@ static const char CSS[] =
 ".shutter:active { border-radius: 24px; } .shutter:disabled { opacity: .5; }"
 ".thumb { min-width: 56px; min-height: 56px; padding: 0; border-radius: 20px; background: #2b1e21; border: none; } .thumb:disabled { opacity: 1; }"
 ".timer { min-width: 56px; min-height: 56px; padding: 0 6px; border-radius: 28px; background: #2b1e21; color: #f5d1cf; border: none; font-weight: 600; transition: border-radius 180ms cubic-bezier(.3,1.6,.6,1); }"
-".timer.on { background: #f5d1cf; color: #2a1519; border-radius: 18px; }"
+"overlay .timer { min-height: 40px; border-radius: 20px; background: rgba(13,10,11,.6); }"
+".timer.on, overlay .timer.on { background: #f5d1cf; color: #2a1519; border-radius: 18px; }"
 ".count { color: #f7e9ea; font-size: 120px; font-weight: 700; } .note { background: #2b1e21; color: #f7e9ea; border-radius: 24px; padding: 14px 18px; margin: 20px; }"
 ".ring { border: 2px solid #f5d1cf; border-radius: 24px; min-width: 68px; min-height: 68px; }"
 "scale { padding: 0 10px; } scale trough { min-height: 10px; border-radius: 5px; background: rgba(13,10,11,.55); } scale trough, scale highlight { border-color: transparent; outline: none; } scale highlight { background: none; } scale slider { background: #f5d1cf; min-width: 26px; min-height: 26px; border-radius: 13px; }";
@@ -876,13 +952,24 @@ static void activate(GtkApplication *app, gpointer data)
 	g_signal_connect(thumb, "clicked", G_CALLBACK(open_last), NULL);
 	timer_button = gtk_button_new_with_label("Timer");
 	gtk_widget_add_css_class(timer_button, "timer");
-	gtk_widget_set_valign(timer_button, GTK_ALIGN_CENTER);
+	gtk_widget_set_valign(timer_button, GTK_ALIGN_START);
+	gtk_widget_set_halign(timer_button, GTK_ALIGN_END);
+	gtk_widget_set_margin_top(timer_button, 14);
+	gtk_widget_set_margin_end(timer_button, 14);
 	g_signal_connect(timer_button, "clicked", G_CALLBACK(next_timer), NULL);
+
+	gtk_overlay_add_overlay(GTK_OVERLAY(over), timer_button);
+	flip_button = gtk_button_new_from_icon_name("camera-switch-symbolic");
+	gtk_image_set_pixel_size(GTK_IMAGE(gtk_button_get_child(GTK_BUTTON(flip_button))), 26);
+	gtk_widget_add_css_class(flip_button, "timer");
+	gtk_widget_set_tooltip_text(flip_button, "Use the rear camera");
+	gtk_widget_set_valign(flip_button, GTK_ALIGN_CENTER);
+	g_signal_connect(flip_button, "clicked", G_CALLBACK(flip), NULL);
 
 	GtkWidget *bar = gtk_center_box_new();
 	gtk_center_box_set_start_widget(GTK_CENTER_BOX(bar), thumb);
 	gtk_center_box_set_center_widget(GTK_CENTER_BOX(bar), shutter);
-	gtk_center_box_set_end_widget(GTK_CENTER_BOX(bar), timer_button);
+	gtk_center_box_set_end_widget(GTK_CENTER_BOX(bar), flip_button);
 	gtk_widget_set_margin_start(bar, 34);
 	gtk_widget_set_margin_end(bar, 34);
 	gtk_widget_set_margin_top(bar, 22);

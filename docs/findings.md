@@ -57,6 +57,16 @@ Wi-Fi accounts for about 70 mA and Bluetooth for about 20. The Cosmo Communicato
 
 Switching processor cores off saves nothing measurable, and they do not come back until a restart.
 
+## Memory
+
+The phone has 3.5 GB usable, shared with the graphics chip. A second screen used to fill it, for three reasons:
+
+- **Leftovers of the shell's engine.** Flutter shares its textures with the compositor, so they survive when the engine stops with the screen. The compositor now keeps a list of what the engine made and deletes it.
+- **One layer over the whole desk.** Fading the lock screen in on two screens took a layer as large as both together, at the density of the sharper one. Each screen now fades by itself.
+- **The graphics driver's reuse of buffers.** See [graphics](../graphics/README.md).
+
+In the worst case, asleep and locked with a second screen, graphics memory stayed at 2140 MB. Now it peaks at 967 MB.
+
 ## Screen
 
 The panel runs at 55.55 Hz, which is the bootloader's setting and not a fault in Linux. 60 Hz would need a data link about 8 % faster. That has not been tried.

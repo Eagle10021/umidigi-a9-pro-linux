@@ -17,10 +17,10 @@ fi
 docker image inspect a9-kernel >/dev/null 2>&1 || docker build -t a9-kernel -f tools/Dockerfile tools
 mkdir -p out/build; [ -e out/build/.config ] || cp kernel/config out/build/.config
 m() { docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$W:/w" -w /w/linux a9-kernel nice -n 10 make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O=/w/out/build -j"${JOBS:-$(($(nproc) - 1))}" "$@"; }
-m olddefconfig; m Image.gz modules mediatek/mt6771-umidigi-a9-pro.dtb
+m olddefconfig; m Image.gz modules mediatek/mt6771-umidigi-a9-pro-usb.dtb
 m M=a9mod modules
 m M=a9conn KBUILD_MODPOST_WARN=1 CONFIG_MTK_WCN_CONSYS=m CONFIG_MTK_WCN_GEN3=m CONFIG_MTK_WCN_BT_HCI=m modules
-cp out/build/arch/arm64/boot/Image.gz out/build/arch/arm64/boot/dts/mediatek/mt6771-umidigi-a9-pro.dtb out/
+cp out/build/arch/arm64/boot/Image.gz out/build/arch/arm64/boot/dts/mediatek/mt6771-umidigi-a9-pro-usb.dtb out/
 find out/build linux/a9mod linux/a9conn -name '*.ko' | while read -r f; do n=$(basename "$f"); grep -qx "${n%.ko}" kernel/modules.txt && cp "$f" out/modules/; done
 docker run --rm --user "$(id -u):$(id -g)" -v "$W/out/modules:/m" a9-kernel sh -c 'aarch64-linux-gnu-strip --strip-debug /m/*.ko'
 missing=$(while read -r n; do [ -e "out/modules/$n.ko" ] || echo "$n"; done < kernel/modules.txt)

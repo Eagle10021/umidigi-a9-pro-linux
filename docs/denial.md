@@ -19,4 +19,6 @@ The start animation's lettering says `A9 PRO` in the patch. For another name, co
 
 **Store.** Denial's Packages app, pointed at Flathub. `cargo build --release --target aarch64-unknown-linux-gnu` in `apps/packages/`. Put the result at `/usr/lib/denial-apps/store.bin`, `denial/store-wrapper` next to it as `store`, and `denial/org.denialwm.Packages.desktop` in `/usr/share/applications/`. Its service, `store-service`, is part of `system/`. Add Flathub once with `flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`, and `flatpak config --user --set languages en` saves about 800 MB of translations.
 
+**Second screen.** The compositor patch also frees what the shell leaves in graphics memory, and the service `second-screen` sends a second desktop over the network. Its counterpart is the author's own tablet app, which is not published; `protocol.py` describes what is sent.
+
 Denial goes back to its original shell after three quick crashes, so a broken build does not lock you out.
