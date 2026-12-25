@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Camera
+Comment=Take photos
+Exec=/usr/local/bin/camera
+Icon=local.a9.Camera
+Categories=Graphics;Photography;
+Keywords=photo;selfie;picture;
+StartupWMClass=local.a9.Camera

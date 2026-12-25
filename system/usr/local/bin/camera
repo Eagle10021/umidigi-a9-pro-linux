@@ -1,0 +1,3 @@
+#!/bin/sh
+# This GTK version needs a small fix with Denial, for the app only
+LD_PRELOAD=/usr/local/lib/a9/gtk-dmabuf-fix.so GTK_A11Y=none GDK_DISABLE=vulkan exec /usr/local/lib/a9/camera/camera-app "$@"

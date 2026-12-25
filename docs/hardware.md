@@ -12,6 +12,7 @@ MediaTek MT6771 (Helio P60), which is close enough to the MT8183 that much of ma
 | Motion, compass | DA280 at 0x26, MMC5603 at 0x30 | da280, mmc5633 |
 | Thermometer | FM78100 at 0x44 | `thermometer`, talks to it directly |
 | Wi-Fi, Bluetooth, FM | MT6631 | MediaTek's driver, moved to 7.3 |
+| Front camera | Sony IMX576 on i2c 4 at 0x10, 24 MP read out as 6 | `imx576`, written for this phone; receiver and memory writer from cosmo-linux618 |
 | Fingerprint sensor | Sunwave 8273, on plain pins | `finger/touch.py`, talks to it directly |
 | Storage | UFS | ufs-mediatek, changed |
 
@@ -28,6 +29,22 @@ MediaTek MT6771 (Helio P60), which is close enough to the MT8183 that much of ma
 - **GTK 4 programs were slow** because of shadows. `gtk.css` switches them off: 21 ms a picture instead of 53.
 - **GTK 4.18 programs crash** on Denial 0.7's newer graphics protocol. `apps/gtk-dmabuf-fix.c` lowers the version they are offered.
 - **Debian 13's Mesa (25.0) crashed** while drawing now and then. Mesa 26.1.6 has not, so far. It is not included here; `/etc/denial/session.conf` uses it if it is in `/opt/mesa-26.1.6` and the file `/etc/denial/new-mesa` exists.
+
+## The cameras
+
+Android keeps what it knows about them in the partition `teksunhw` and in its kernel. A sensor of the Sony IMX586 family, 16 MP and two small ones are on the back; only the front camera has a driver here.
+
+| Camera | Reset | Power down | Analogue supply | Digital supply | Clock |
+|---|---|---|---|---|---|
+| Front | 102 | 98 | 156 | 157 | 100 |
+| Main | 101 | 97 | 160, 26, 17 | | |
+| Ultrawide | 109 | | 166 | 169 | 108 |
+| Small, first | 13 | 14 | 17 | 158 | 100 |
+| Small, second | 112 | 110 | 166 | 159 | 111 |
+
+The numbers are GPIOs. GPIO 178 (low: front) and GPIO 175 (low: ultrawide) choose which camera is on the shared data lines. Each small camera shares its analogue supply with a large one, so switching it on puts that voltage on both.
+
+The chip's own picture processor is not used. `apps/camera.c` gets the raw picture and does colour, brightness and noise on the graphics chip. The sensor has power only while the app is in front.
 
 ## Write protection
 

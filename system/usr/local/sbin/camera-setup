@@ -1,0 +1,13 @@
+#!/bin/sh
+# Loads the camera drivers and joins sensor, receiver and memory writer. The camera itself stays without power until an app uses it
+cd /usr/local/lib/a9 || exit 1
+for m in v4l2-cci videobuf2-common videobuf2-memops videobuf2-v4l2 videobuf2-dma-contig imx576 mtk_seninf mtk-camsv; do
+	[ -d "/sys/module/$(echo $m | tr - _)" ] || insmod "$(ls camera/$m.ko $m.ko 2>/dev/null | head -1)" || exit 1
+done
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /dev/media0 ] && media-ctl -p | grep -q imx576 && break; sleep .3; done
+F=SRGGB10_1X10/2880x2156
+media-ctl -l '"imx576 4-0010":0->"1a040000.seninf":1[1]' &&
+media-ctl -V "\"imx576 4-0010\":0[fmt:$F field:none]" &&
+media-ctl -V "\"1a040000.seninf\":1[fmt:$F field:none]" &&
+media-ctl -V "\"1a040000.seninf\":4[fmt:$F field:none]" &&
+media-ctl -V "\"1a050000.camsv\":0[fmt:$F field:none]"

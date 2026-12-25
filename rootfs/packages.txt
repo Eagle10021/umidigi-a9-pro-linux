@@ -4,6 +4,6 @@ ca-certificates systemd-sysv systemd-timesyncd udev dbus dbus-user-session libpa
 mesa-utils libgl1-mesa-dri libegl1 libgles2 libgbm1 mesa-vulkan-drivers pipewire pipewire-alsa pipewire-pulse wireplumber alsa-ucm-conf alsa-utils iio-sensor-proxy feedbackd libinput-tools drm-info upower
 # Denial and the phone's own programs
 denial umtp-responder grim fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-jetbrains-mono fonts-quicksand python3-gi python3-gi-cairo python3-cairo python3-pil gir1.2-gtk-4.0 gir1.2-adw-1 flatpak gir1.2-flatpak-1.0
-gcc libc6-dev libwayland-dev libwayland-bin wayland-protocols xdg-desktop-portal xdg-desktop-portal-gtk
+gcc libc6-dev libgtk-4-dev libepoxy-dev pkgconf v4l-utils libwayland-dev libwayland-bin wayland-protocols xdg-desktop-portal xdg-desktop-portal-gtk
 # Apps
 foot fastfetch firefox-esr firefox-esr-mobile-config nautilus gvfs gnome-calculator gnome-clocks gnome-text-editor gnome-weather loupe amberol

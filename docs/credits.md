@@ -2,7 +2,7 @@
 
 **The port**
 - [Denial](https://github.com/denialwm/denial) by Doctor Logix: the interface, its Settings app, and the [linux-perpetua](https://github.com/denialwm/linux-perpetua) kernel this is based on. GPL-3.0-or-later and GPL-2.0.
-- [cosmo-linux618](https://github.com/atzandrew/cosmo-linux618) by atzandrew: Linux for the Cosmo Communicator, which has the same chip. The Wi-Fi and Bluetooth driver comes from there, and much of what is known about sleep. GPL-2.0.
+- [cosmo-linux618](https://github.com/atzandrew/cosmo-linux618) by atzandrew: Linux for the Cosmo Communicator, which has the same chip. The Wi-Fi and Bluetooth driver and the camera receiver come from there, and much of what is known about sleep. GPL-2.0.
 - [Gemian](https://github.com/gemian): the Cosmo's earlier kernel and its driver sources.
 - [postmarketOS](https://postmarketos.org) and its Gigaset GS4 port, a phone with the same chip.
 - MediaTek, for the original Wi-Fi and Bluetooth driver, and everyone who brought the MT8183 to mainline Linux.

@@ -1,0 +1,11 @@
+[Unit]
+Description=Camera drivers
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/camera-setup
+
+[Install]
+WantedBy=multi-user.target

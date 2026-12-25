@@ -8,7 +8,7 @@ APPS = {  # file name: symbol
     "io.bassi.Amberol": "music_note", "encore": "album", "vesktop": "forum", "org.gnome.Maps": "map", "org.gnome.Weather": "partly_cloudy_day",
     "org.gnome.clocks": "schedule", "org.gnome.Calculator": "calculate", "org.gnome.Software": "shopping_bag", "io.github.celluloid_player.Celluloid": "smart_display",
     "local.a9.Thermometer": "device_thermostat", "local.a9.AodArt": "palette", "local.a9.PhoneTest": "fact_check", "org.gnome.TextEditor": "edit_note",
-    "org.gnome.Papers": "description", "htop": "monitoring", "tailscale": "vpn_key", "org.denialwm.Packages": "storefront", "mpv": "play_circle",
+    "org.gnome.Papers": "description", "htop": "monitoring", "tailscale": "vpn_key", "org.denialwm.Packages": "storefront", "mpv": "play_circle", "local.a9.Camera": "photo_camera",
 }
 SEGMENTS = {"0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd", "4": "fgbc", "5": "afgcd", "6": "afgedc", "7": "abc", "8": "abcdefg", "9": "abcdfg"}
 PLACE = {"a": (0, 0, 5, 1.3), "g": (0, 3.85, 5, 1.3), "d": (0, 7.7, 5, 1.3), "f": (0, 0, 1.3, 4.5), "b": (3.7, 0, 1.3, 4.5), "e": (0, 4.5, 1.3, 4.5), "c": (3.7, 4.5, 1.3, 4.5)}
