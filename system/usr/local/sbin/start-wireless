@@ -12,6 +12,8 @@ echo 1 > /dev/wmtWifi || exit 1
 for i in $(seq 1 50); do [ -e /sys/class/net/wlan0 ] && break; sleep 0.2; done
 iw reg set "$(cat /etc/wifi-country 2>/dev/null || echo 00)" 2>/dev/null    # two letters, such as DE; 00 is the careful world setting
 load bluetooth rfcomm bnep hidp hci_stp
+load fmradio_drv      # the FM radio; it stays off until a program asks for it
+chgrp audio /dev/fm && chmod 660 /dev/fm
 for i in $(seq 1 25); do [ -e /sys/class/bluetooth/hci0 ] && break; sleep 0.2; done
 # The phone's own Bluetooth address; without it every phone with this chip has the same one.
 # Sent directly, because btmgmt waits forever without a keyboard

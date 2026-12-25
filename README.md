@@ -45,7 +45,8 @@ You can try it from an SD card first and keep Android as it is.
 | **Screen and graphics** | Drawn by the Mali-G72 at the panel's own 55.55 Hz |
 | **Processor** | All 8 cores, with speed control and a heat guard |
 | **Wi-Fi and Bluetooth** | 2.4 and 5 GHz. On the tested phone 2.4 GHz is steadier |
-| **Sound** | Speaker, earpiece, main microphone and vibration. The second microphone is faint, a headset is untested |
+| **Sound** | Speaker, earpiece, wired headphones, main microphone and vibration. The second microphone is faint, the microphone of a headset is untested |
+| **FM radio** | An app with a tuning wheel and station names. Wired headphones are the antenna; the sound can also go to the speaker |
 | **Sensors** | Light, motion, compass, and the thermometer on the back. The gyroscope is calculated, as it was in Android |
 | **Buttons and light** | The side button, and the power button pressed twice, do what you choose. Flashlight with brightness |
 | **Cameras** | The front one, with photos of 2156 x 2880, and a small one on the back with 1200 x 1600. Timer, and brightness by a tap. The app is part of this repository |
@@ -57,7 +58,7 @@ You can try it from an SD card first and keep Android as it is.
 **Not finished**
 
 - **Deep sleep** works, but has only been tested for up to 16 minutes at a time, so it is off until you switch it on in Settings. Without it the phone draws about 270 mA with the screen dark, which empties the battery in well under a day.
-- **FM radio and GPS** do not work yet.
+- **GPS** does not work yet.
 - **The other three cameras** on the back do not work. The main and ultrawide ones are broken on the tested phone, and the second small one does not answer.
 - **Videos** cannot be recorded, only photos.
 - **Calls, SMS and mobile data** do not work, and nobody is working on them.

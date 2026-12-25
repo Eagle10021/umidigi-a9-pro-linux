@@ -1,0 +1,356 @@
+#!/usr/bin/python3
+"""Radio: FM through the phone's own receiver. The headphone cable is the antenna. Nothing is sent or needed over the internet."""
+import json, math, os, pathlib, queue, subprocess, sys, threading, time
+sys.path[:0] = ["/usr/local/lib/a9", "/usr/local/lib/a9/fm"]
+from a9ui import *
+from gi.repository import Graphene, Gsk
+from radio import LOW, HIGH, Radio, Text, stations
+
+FILE = pathlib.Path.home() / ".config/a9-radio.json"
+try: COUNTRY = pathlib.Path("/etc/wifi-country").read_text().strip()
+except OSError: COUNTRY = os.environ.get("LANG", "en_CA").partition(".")[0][-2:]
+AMERICA = COUNTRY in ("CA", "US", "MX", "BR", "CO", "KR", "PH", "TW"); STEP = 20 if AMERICA else 10
+YELLOW, GROUND, PLATE, WHITE, GREY = "#FFF300", "#111113", "#222226", "#ECEBE6", "#8C8C88"       # as in the icons and the start animation
+
+
+def cut(c, n=14):
+    """A plate with its upper right and lower left corner cut off."""
+    side = lambda a: f"linear-gradient({a}deg, transparent {n}px, {c} {n + .7}px)"
+    return f"background-color: transparent; background-image: {side(45)}, {side(225)}; background-size: 50.5% 100%; background-position: left, right; background-repeat: no-repeat; border-radius: 0; border: none; box-shadow: none;"
+
+
+LOOK = f"""
+window, dialog {{ background: {GROUND}; color: {WHITE}; }} .dim {{ color: {GREY}; }}
+.freq {{ font-size: 84px; font-weight: 800; font-feature-settings: 'tnum'; letter-spacing: -3px; }}
+.now {{ border-left: 5px solid {YELLOW}; padding: 4px 0 4px 16px; }} .value {{ color: {WHITE}; }}
+.soft {{ {cut(PLATE)} color: {WHITE}; padding: 0 12px; min-height: 54px; font-weight: 600; }}
+.soft:active, .soft:checked {{ {cut(WHITE)} color: {GROUND}; }}
+.main {{ {cut(YELLOW, 18)} color: {GROUND}; min-height: 76px; padding: 0; }} .main:active {{ {cut(WHITE, 18)} }}
+.play {{ min-width: 92px; min-height: 84px; }} .key {{ min-height: 76px; min-width: 62px; padding: 0; }} .line {{ {cut(PLATE)} color: {WHITE}; padding: 10px 14px; min-height: 44px; font-weight: 500; }} .line:active, .line.here {{ {cut("#3a3a40")} }} .kept {{ color: {YELLOW}; }} .soft:focus-visible, .main:focus-visible {{ outline: 2px solid {WHITE}; outline-offset: 2px; }}
+.main image, .soft image {{ -gtk-icon-size: 28px; }}
+"""
+def shade(c, a=1.0): r = Gdk.RGBA(); r.red, r.green, r.blue, r.alpha = *rgb(c), a; return r
+strong = lambda s: "strong" if s > -78 else "good" if s > -88 else "weak" if s > -96 else "very weak"
+show = lambda f: f"{f / 100:.1f}" if f % 10 == 0 else f"{f / 100:.2f}"
+
+
+class Receiver(threading.Thread):
+    """Everything that waits for the receiver happens here. Tells the window through tell(what, value)."""
+    def __init__(self, tell):
+        super().__init__(daemon=True); self.jobs, self.on, self.live, self.sound, self.radio, self.where = queue.Queue(), False, False, None, None, None
+        self.tell = lambda *a: GLib.idle_add(lambda: (tell(*a), False)[1])
+
+    def do(self, *job): self.jobs.put(job)
+    def called(self): return not self.jobs.empty()
+
+    def run(self):
+        asked = 0
+        while True:
+            try: job = self.jobs.get(timeout=0 if self.live else .4)
+            except queue.Empty: job = None
+            try:
+                if job: self.work(*job)
+                elif self.live: self.sweep()
+                elif self.on:
+                    got = self.radio.text()
+                    if got: self.text.take(got); self.tell("text", (self.text.shown, self.text.name()))
+                    if time.monotonic() - asked > 1:
+                        asked = time.monotonic(); self.tell("signal", (self.radio.strength(), self.radio.stereo()))
+                        if self.sound and self.sound.poll() is not None: self.where = None; self.play()
+            except OSError as e: self.stop(); self.live = False; self.tell("error", e)
+
+    def work(self, what, value=None):
+        if what == "play":
+            while self.called() and self.jobs.queue[0][0] == "play": _, value = self.jobs.get()     # while turning only the last place counts
+            self.live = False; self.text = Text(); self.start_radio(value)
+            if not self.sound or self.sound.poll() is not None: self.play()
+            self.tell("playing", value)
+        elif what == "stop": self.live = False; self.stop(); self.tell("stopped", None)
+        elif what == "sweep": self.sweep(value); self.rest()
+        elif what == "live": self.stop(); self.tell("stopped", None); self.live = True
+        elif what == "scan": self.scan()
+        elif what == "output":
+            self.where = value
+            if self.sound: self.quiet(); self.play()
+        elif what == "quit": self.stop(); self.tell("gone", None)
+
+    def start_radio(self, freq):
+        if not self.on: self.stop(); self.radio = Radio(AMERICA); self.radio.on(freq); self.on = True
+        self.radio.tune(freq)
+
+    def play(self):
+        self.sound = subprocess.Popen(["gst-launch-1.0", "-q", "alsasrc", "device=hw:A9Pro,3", "buffer-time=120000", "latency-time=20000", "!", "audio/x-raw,format=S16LE,rate=48000,channels=2", "!", "queue", "!",
+                                       "pulsesink", "client-name=Radio", "buffer-time=160000", "stream-properties=props,media.role=music", *([f"device={self.where}"] if self.where else [])])
+
+    def quiet(self):
+        if self.sound: self.sound.terminate(); self.sound.wait(); self.sound = None
+    def stop(self):
+        self.quiet()
+        if self.radio: self.on = False; self.radio.off(); self.radio.close(); self.radio = None
+    def rest(self): not self.on and not self.live and self.stop()
+
+    def sweep(self, back=0):
+        """Measures the whole band in 4 seconds. While a station plays it falls silent for that time and comes back."""
+        if not self.radio: self.radio = Radio(AMERICA); self.radio.on(LOW)
+        part = []
+        for f, s, good in self.radio.band(STEP, self.called):
+            part.append((f, s, good))
+            if len(part) % 6 == 0: self.tell("part", part[-6:])
+        whole = len(part) == len(range(LOW, HIGH + 1, STEP))
+        if whole: self.tell("band", part)
+        if back and self.on: self.radio.tune(back)
+        return {f: (s, good) for f, s, good in part} if whole else None
+
+    def scan(self):
+        """Measures twice, then listens in at each station, without sound, for its name or song."""
+        self.stop(); self.tell("stopped", None); self.tell("scan", 0); a = self.sweep(); b = a and self.sweep()
+        if b:
+            there = stations({f: (max(a[f][0], b[f][0]), a[f][1] or b[f][1]) for f in b}, STEP); self.tell("found", there); self.start_radio(LOW)
+            for n, f in enumerate(sorted(there, key=lambda f: -b[f][0])):       # the strongest first
+                self.text = Text(); self.radio.tune(f); time.sleep(.1); end = time.monotonic() + (2.5 if self.radio.strength() > -91 else 0)      # weaker ones bring no text
+                while time.monotonic() < end and not self.called():
+                    got = self.radio.text()
+                    if got and self.text.take(got): break
+                    time.sleep(.15)
+                if self.called(): break
+                self.tell("heard", (f, self.text.shown or self.text.name())); self.tell("scan", (n + 1) / len(there))
+        if self.jobs.empty() or self.jobs.queue[0][0] != "play": self.stop()
+        self.tell("scan", None)
+
+
+class Wheel(Gtk.Widget):
+    """The band around a wheel, one bar for each channel, longer where the signal is stronger. Turned under the needle on top."""
+    GAP = 8                                                     # empty channels between the end of the band and its start
+
+    def __init__(self, turned, settled):
+        super().__init__(hexpand=True, height_request=322); self.turned, self.settled, self.values, self.found, self.whole = turned, settled, {}, [], False
+        self.count = (HIGH - LOW) // STEP + 1; self.slice = 360 / (self.count + self.GAP); self.angle, self.node, self.old, self.run = 0, None, (), 0
+        drag = Gtk.GestureDrag(); drag.connect("drag-begin", self.held); drag.connect("drag-update", self.pulled); drag.connect("drag-end", self.let_go); self.add_controller(drag)
+        self.names = {f: self.create_pango_layout(str(f // 100)) for f in range(8800, HIGH + 1, 200)}
+        for p in self.names.values(): p.set_font_description(Pango.FontDescription("Sans 9"))
+
+    freq = property(lambda self: LOW + self.channel() * STEP)
+    def channel(self): return min(self.count - 1, max(0, round(self.angle / self.slice)))
+    def show(self, freq): self.run += 1; self.glide((freq - LOW) / STEP * self.slice, tell=False)
+    def fill(self, values): self.values.update(values); self.node = None; self.queue_draw()
+    def size(self): return min(self.get_width(), self.get_height()) / 2 - 2
+    def spot(self, x, y): x, y = x - self.get_width() / 2, y - self.get_height() / 2; return math.hypot(x, y), math.degrees(math.atan2(x, -y))
+
+    def held(self, g, x, y):
+        r, self.last = self.spot(x, y); self.moved, self.pace, self.then = 0, 0, time.monotonic(); self.run += 1
+        g.set_state(Gtk.EventSequenceState.CLAIMED if self.size() * .4 < r < self.size() * 1.1 else Gtk.EventSequenceState.DENIED)
+    def pulled(self, g, dx, dy):
+        _, x, y = g.get_start_point(); _, a = self.spot(x + dx, y + dy); d = (a - self.last + 180) % 360 - 180; self.last = a; now = time.monotonic()
+        self.pace = .6 * self.pace + .4 * d / max(.004, now - self.then); self.then = now; self.moved += abs(d); self.angle = min((self.count - 1) * self.slice, max(0, self.angle - d)); self.turned(self.freq); self.queue_draw()
+    def let_go(self, g, dx, dy):
+        """A turn rolls on a little and catches the nearest station; a tap on the rim brings that place to the needle."""
+        if self.moved < 3: goal = self.angle + self.last if abs(self.last) > 4 else self.angle
+        else: goal = self.angle - (self.pace * .22 if time.monotonic() - self.then < .08 else 0)
+        n = min(self.count - 1, max(0, round(goal / self.slice))); f = LOW + n * STEP
+        near = min(self.found, key=lambda k: abs(k - f), default=f); f = near if abs(near - f) <= 40 else f; self.glide((f - LOW) / STEP * self.slice, tell=True)
+
+    def glide(self, goal, tell):
+        """Moves there and slows down on the way."""
+        self.run += 1; mine, begin, start = self.run, self.angle, time.monotonic(); length = min(.55, .16 + abs(goal - begin) / 300)
+        def step(*_):
+            if mine != self.run: return False
+            t = min(1, (time.monotonic() - start) / length); self.angle = begin + (goal - begin) * (1 - (1 - t) ** 3); self.queue_draw(); tell and self.turned(self.freq)
+            if t >= 1 and tell: self.settled(self.freq)
+            return t < 1
+        self.add_tick_callback(step) if self.get_mapped() else (setattr(self, "angle", goal), tell and self.settled(self.freq))
+
+    def bars(self, R):
+        """All bars as one picture that only has to be turned."""
+        kinds = {"#4a4a4f": Gsk.PathBuilder.new(), WHITE: Gsk.PathBuilder.new()}; inner = R * .7
+        for f, (s, good) in self.values.items():
+            a = math.radians((f - LOW) / STEP * self.slice); there = f in self.found if self.found else good; w = R * math.radians(self.slice) * (.36 if there else .22)
+            r = inner + max(3, min(1, max(0, (s + 104) / 30)) * (R - inner - 14)); sin, cos = math.sin(a), -math.cos(a); p = kinds[WHITE if there else "#4a4a4f"]
+            for n, (q, o) in enumerate(((inner, -w * .7), (r, -w), (r, w), (inner, w * .7))): (p.line_to if n else p.move_to)(q * sin - o * cos, q * cos + o * sin)
+            p.close()
+        snap = Gtk.Snapshot()
+        for c, p in kinds.items(): snap.append_fill(p.to_path(), Gsk.FillRule.WINDING, shade(c))
+        return snap.to_node()
+
+    def do_snapshot(self, snap):
+        R = self.size(); point = lambda x, y: Graphene.Point().init(x, y); ring = lambda r: (lambda p: (p.add_circle(point(0, 0), r), p.to_path())[1])(Gsk.PathBuilder.new())
+        if self.old != (R, len(self.found)): self.old, self.node = (R, len(self.found)), None
+        if not self.node and self.values: self.node = self.bars(R)
+        snap.translate(point(self.get_width() / 2, self.get_height() / 2))
+        snap.append_fill(ring(R), Gsk.FillRule.WINDING, shade("#19191c")); snap.append_stroke(ring(R), Gsk.Stroke.new(1), shade(WHITE, .16)); snap.append_stroke(ring(R * .7), Gsk.Stroke.new(1), shade(WHITE, .1))
+        snap.save(); snap.rotate(-self.angle); self.node and snap.append_node(self.node); snap.restore()
+        for f, p in self.names.items():
+            a = math.radians((f - LOW) / STEP * self.slice - self.angle); w, h = p.get_pixel_size(); r = R * .61
+            snap.save(); snap.translate(point(r * math.sin(a) - w / 2, -r * math.cos(a) - h / 2)); snap.append_layout(p, shade(GREY)); snap.restore()
+        snap.append_color(shade(YELLOW), Graphene.Rect().init(-1.5, -R, 3, R * .31))
+        path = Gsk.PathBuilder.new(); path.move_to(-9, -R); path.line_to(9, -R); path.line_to(0, -R + 13); path.close(); snap.append_fill(path.to_path(), Gsk.FillRule.WINDING, shade(YELLOW))
+
+
+class Waves(Gtk.Widget):
+    """Contour lines around the wheel, behind everything else."""
+    def __init__(self, wheel): super().__init__(hexpand=True, vexpand=True, can_target=False); self.wheel = wheel
+    def do_snapshot(self, snap):
+        found, at = self.wheel.compute_point(self, Graphene.Point().init(self.wheel.get_width() / 2, self.wheel.get_height() / 2)); path = Gsk.PathBuilder.new()
+        if not found: return
+        for n in range(1, 13): path.add_circle(at, self.wheel.size() + 24 * n + n * n)
+        snap.append_stroke(path.to_path(), Gsk.Stroke.new(1), shade(WHITE, .07))
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="local.a9.Radio"); self.window, self.playing, self.text, self.held, self.ending, self.scanning, self.lines = None, False, "", False, False, False, {}
+        try: self.kept = json.loads(FILE.read_text())
+        except (OSError, ValueError): self.kept = {}
+        self.stations = {int(k): v for k, v in self.kept.get("stations", {}).items()}; self.freq = self.kept.get("last", 0)
+        self.heard = {int(k): v for k, v in self.kept.get("heard", {}).items()}; self.profiled = False          # what the last scan found, and its text
+
+    def save(self):
+        FILE.parent.mkdir(exist_ok=True); FILE.write_text(json.dumps({"last": self.freq, "stations": self.stations, "heard": self.heard}, indent=1))
+
+    def do_activate(self):
+        if self.window: return self.window.present()
+        style(); p = Gtk.CssProvider()
+        p.load_from_string(LOOK)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        icon = lambda name, tip, run, *classes: self.dress(Gtk.Button(), name, tip, run, *classes)
+        self.number = label("- - -", "freq", wrap=False, align=0); self.signal = label("MHz", "dim", align=0)
+        self.line = label("", "value", align=0); self.line.set_yalign(0); self.line.set_size_request(-1, 56); self.line.set_lines(2); self.line.set_ellipsize(Pango.EllipsizeMode.END)
+        self.wheel = Wheel(self.turned, self.tune); self.go = icon("media-playback-start-symbolic", "Play", self.toggle, "main", "play"); self.go.set_halign(Gtk.Align.CENTER); self.go.set_valign(Gtk.Align.CENTER)
+        middle = Gtk.Overlay(child=self.wheel); middle.add_overlay(self.go); self.star = icon("starred-symbolic", "Keep this station", self.keep, "soft", "key")
+        keys = box(icon("media-skip-backward-symbolic", "Station before", lambda: self.next(-1), "soft", "key"), self.star, icon("media-skip-forward-symbolic", "Next station", lambda: self.next(1), "soft", "key"), across=True, even=True, gap=10)
+        self.scan = button("Scan", self.look, "soft"); self.out = button("Output", self.outputs); self.list = box(gap=8); self.hint = label("", "dim", align=0)
+        page = box(box(self.number, self.signal, gap=0, classes=("now",)), self.line, middle, keys, box(self.scan, self.out, across=True, even=True, gap=10), self.hint, self.list, gap=12)
+        for side in ("start", "end", "bottom"): getattr(page, f"set_margin_{side}")(20)
+        self.waves = Waves(self.wheel); layers = Gtk.Overlay(child=self.waves); scroll = Gtk.ScrolledWindow(child=page, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True); layers.add_overlay(scroll)
+        scroll.get_vadjustment().connect("value-changed", lambda *_: self.waves.queue_draw())
+        view = Adw.ToolbarView(content=layers); view.add_top_bar(Adw.HeaderBar(title_widget=label("Radio", "value")))
+        self.window = Adw.ApplicationWindow(application=self, title="Radio", content=view, default_width=420, default_height=860); self.window.connect("close-request", self.closed)
+        if self.freq: self.wheel.show(self.freq)
+        self.wheel.found = sorted(self.heard)
+        self.receiver = Receiver(self.told); self.receiver.start(); self.media(); self.rows(); self.fresh(); self.look_at_cable(); GLib.timeout_add_seconds(3, self.look_at_cable)
+        self.receiver.do("sweep" if self.heard else "scan"); self.window.present()
+
+    def dress(self, b, name, tip, run, *classes):
+        b.set_child(Gtk.Image(icon_name=name)); b.set_tooltip_text(tip); b.connect("clicked", lambda *_: run())
+        for c in classes: b.add_css_class(c)
+        return b
+
+    # what the receiver tells
+    def told(self, what, value):
+        if what == "playing": self.playing = True; self.freq = value; self.save()
+        elif what == "stopped": self.playing = False; self.text = ""; self.signal.set_label("MHz")
+        elif what == "signal":
+            s, stereo = value; self.signal.set_label("MHz, " + strong(s) + (", stereo" if stereo else "")); return
+        elif what == "text":
+            song, name = value; new = song or name
+            if new == self.text: return
+            self.text = new
+            if self.freq in self.heard: self.heard[self.freq] = new; self.rows()
+        elif what in ("part", "band"):
+            self.wheel.fill({f: (s, good) for f, s, good in value})
+            if what == "band" and not self.wheel.found: self.wheel.found = stations(self.wheel.values, STEP); self.wheel.fill({})
+            return
+        elif what == "found":
+            self.heard = {f: self.heard.get(f, "") for f in value}; self.wheel.found = value; self.wheel.fill({}); self.rows(); self.save()
+            if value and not self.freq: self.freq = max(value, key=lambda f: self.wheel.values[f][0]); self.wheel.show(self.freq)
+        elif what == "heard": self.heard[value[0]] = value[1] or self.heard.get(value[0], ""); self.wheel.show(value[0]); self.number.set_label(show(value[0])); self.rows(); self.save(); return
+        elif what == "scan":
+            self.scanning = value is not None; self.scan.set_label("Scan" if value is None else "Stop" if not value else f"Stop, {value:.0%}")
+            if value is None: self.save(); self.freq and not self.playing and self.wheel.show(self.freq)
+        elif what == "error": self.playing = False; self.text = "The receiver does not answer. Try again in a moment."; print(value, flush=True)
+        elif what == "gone": self.ending = True; self.speaker_back(); self.quit(); return
+        self.fresh()
+
+    def fresh(self):
+        self.number.set_label(show(self.freq) if self.freq else "- - -"); self.line.set_label(self.text or self.stations.get(self.freq) or ("Listening for stations" if self.scanning else ""))
+        self.go.get_child().set_from_icon_name("media-playback-stop-symbolic" if self.playing else "media-playback-start-symbolic"); self.go.set_tooltip_text("Stop" if self.playing else "Play")
+        (self.star.add_css_class if self.freq in self.stations else self.star.remove_css_class)("kept"); self.changed()
+        for f, r in self.lines.items(): (r.add_css_class if f == self.freq and self.playing else r.remove_css_class)("here")
+        if self.playing != self.held: self.held = self.playing; (self.hold if self.playing else self.release)()
+
+    # what the buttons do
+    def turned(self, f): self.number.set_label(show(f))
+    def tune(self, freq, turn=False): self.freq, self.text = freq, ""; turn and self.wheel.show(freq); self.receiver.do("play", freq); self.fresh()
+    def toggle(self): self.receiver.do("stop") if self.playing else self.tune(self.freq or self.wheel.freq, True)
+    def look(self): self.receiver.do("stop" if self.scanning else "scan")
+    def next(self, way):
+        there = sorted(self.stations) if len(self.stations) > 1 else self.wheel.found or [self.freq or LOW]
+        after = [f for f in there if (f - self.freq) * way > 0]; self.tune((min if way > 0 else max)(after or there), True)
+
+    def keep(self):
+        if not self.freq: return
+        if self.freq in self.stations: del self.stations[self.freq]
+        else: self.stations[self.freq] = ""
+        self.save(); self.rows(); self.fresh()
+    def rows(self):
+        """Kept stations first, then the others of the last scan."""
+        while w := self.list.get_first_child(): self.list.remove(w)
+        self.lines = {}
+        for f in sorted(self.stations) + [f for f in sorted(self.heard) if f not in self.stations]:
+            name = label(self.stations.get(f) or self.heard.get(f) or (strong(self.wheel.values[f][0]).capitalize() + " signal" if f in self.wheel.values else ""), align=0, wrap=False); name.set_ellipsize(Pango.EllipsizeMode.END); name.set_hexpand(True)
+            if not self.stations.get(f): name.add_css_class("dim")
+            number = label(show(f), "value", align=0, wrap=False); number.set_size_request(68, -1); row = box(number, name, across=True)
+            if f in self.stations: s = Gtk.Image(icon_name="starred-symbolic"); s.add_css_class("kept"); row.append(s)
+            b = Gtk.Button(child=row); b.add_css_class("line"); b.connect("clicked", lambda _, f=f: self.tune(f, True)); self.lines[f] = b; self.list.append(b)
+            if f in self.stations: g = Gtk.GestureLongPress(); g.connect("pressed", lambda g, x, y, f=f: (g.set_state(Gtk.EventSequenceState.CLAIMED), self.rename(f))); b.add_controller(g)
+    def rename(self, f):
+        e = Gtk.Entry(text=self.stations[f], placeholder_text="Name"); d = Adw.AlertDialog(heading=f"{show(f)} MHz", extra_child=e)
+        for i, t in (("cancel", "Cancel"), ("save", "Save")): d.add_response(i, t)
+        d.set_default_response("save"); d.connect("response", lambda d, r: r == "save" and f in self.stations and (self.stations.__setitem__(f, e.get_text().strip()), self.save(), self.rows(), self.fresh())); d.present(self.window)
+
+    # where the sound goes; the cable stays plugged in as the antenna
+    def sinks(self): return json.loads(sh("pactl", "-f", "json", "list", "sinks"))
+    def outputs(self):
+        def offer(sinks):
+            if isinstance(sinks, Exception): return
+            own = next((s for s in sinks if "platform-sound" in s["name"]), {}); names = [("Wired headphones", "Headphones, Mic"), ("Speaker", "Mic, Speaker")] + [(s["description"], s["name"]) for s in sinks if s["name"].startswith("bluez")]
+            lines = box(gap=10); d = Adw.Dialog(title="Output", child=lines, content_width=360)
+            for side in ("top", "start", "end", "bottom"): getattr(lines, f"set_margin_{side}")(20)
+            lines.append(label("Sound goes to", "value", align=0))
+            for n, to in names: lines.append(button(n, lambda n=n, to=to: (d.close(), self.send(n, to))))
+            lines.append(label("The headphone cable stays plugged in: it is the antenna. Bluetooth headphones show up here once they are connected.", "dim", align=0)); d.present(self.window)
+        later(self.sinks, offer)
+    def send(self, name, to):
+        def go():
+            if to.startswith("bluez"): return to
+            self.profile(to); self.profiled = "Speaker" in to
+            for _ in range(20):
+                time.sleep(.1); s = [s["name"] for s in self.sinks() if "platform-sound" in s["name"]]
+                if s: return s[0]
+        later(go, lambda sink: isinstance(sink, str) and (self.out.set_label(name), self.receiver.do("output", sink)))
+    def profile(self, name): subprocess.run(["pactl", "set-card-profile", "alsa_card.platform-sound", f"HiFi ({name})"], capture_output=True, timeout=5)
+    def speaker_back(self): self.profiled and self.profile("Headphones, Mic")            # otherwise the phone would stay on the speaker from now on
+    def look_at_cable(self):
+        def look(): return "values=on" in subprocess.run(["amixer", "-c", "A9Pro", "cget", "iface=CARD,name=Headphones Jack"], capture_output=True, text=True, timeout=5).stdout
+        later(look, lambda on: (self.hint.set_label("Plug in headphones: their cable is the antenna."), self.hint.set_visible(on is not True))); return True
+
+    def closed(self, *_):
+        """While a station plays, closing only hides the window; the music buttons and opening the app bring it back."""
+        if self.playing and not self.ending: self.window.set_visible(False); return True
+        self.receiver.do("quit"); return True
+
+    # the phone's music buttons
+    def media(self):
+        xml = """<node><interface name='org.mpris.MediaPlayer2'><method name='Raise'/><method name='Quit'/><property name='Identity' type='s' access='read'/><property name='DesktopEntry' type='s' access='read'/>
+<property name='CanQuit' type='b' access='read'/><property name='CanRaise' type='b' access='read'/><property name='HasTrackList' type='b' access='read'/></interface>
+<interface name='org.mpris.MediaPlayer2.Player'><method name='PlayPause'/><method name='Play'/><method name='Pause'/><method name='Stop'/><method name='Next'/><method name='Previous'/>
+<property name='PlaybackStatus' type='s' access='read'/><property name='Metadata' type='a{sv}' access='read'/>""" + "".join(f"<property name='Can{x}' type='b' access='read'/>" for x in ("Play", "Pause", "GoNext", "GoPrevious", "Control", "Seek")) + "</interface></node>"
+        self.bus, self.sent = Gio.bus_get_sync(Gio.BusType.SESSION), None
+        for i in Gio.DBusNodeInfo.new_for_xml(xml).interfaces: self.bus.register_object("/org/mpris/MediaPlayer2", i, self.called, lambda c, s, p, i, name: self.state()[name])
+        Gio.bus_own_name_on_connection(self.bus, "org.mpris.MediaPlayer2.a9radio", 0, None, None)
+    def called(self, c, s, p, i, method, a, answer):
+        answer.return_value(None)
+        if method == "Raise": self.window.present()
+        elif method == "Quit": self.receiver.do("quit")
+        elif method in ("Next", "Previous"): self.next(1 if method == "Next" else -1)
+        elif method == "PlayPause" or (method == "Play") != self.playing: self.toggle()
+    def state(self):
+        yes, words = GLib.Variant("b", True), lambda t: GLib.Variant("s", t); name = self.stations.get(self.freq) or f"{show(self.freq or LOW)} MHz"
+        song = {"mpris:trackid": GLib.Variant("o", f"/local/a9/radio/{self.freq}"), "xesam:title": words(self.text or name), "xesam:artist": GLib.Variant("as", [name if self.text else "FM radio"])}
+        return {"Identity": words("Radio"), "DesktopEntry": words("local.a9.Radio"), "CanQuit": yes, "CanRaise": yes, "HasTrackList": GLib.Variant("b", False), "CanSeek": GLib.Variant("b", False),
+                "PlaybackStatus": words("Playing" if self.playing else "Stopped"), "Metadata": GLib.Variant("a{sv}", song), **{f"Can{x}": yes for x in ("Play", "Pause", "GoNext", "GoPrevious", "Control")}}
+    def changed(self):
+        now = {k: v for k, v in self.state().items() if k in ("PlaybackStatus", "Metadata")}; text = str(now)
+        if text != self.sent: self.sent = text; self.bus.emit_signal(None, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "PropertiesChanged", GLib.Variant("(sa{sv}as)", ("org.mpris.MediaPlayer2.Player", now, [])))
+
+
+App().run(sys.argv[:1])

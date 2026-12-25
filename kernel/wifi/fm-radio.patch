@@ -1,0 +1,183 @@
+diff -ruN a/common/Kbuild b/common/Kbuild
+--- a/common/Kbuild	2026-12-24 23:23:24.864463392 -0500
++++ b/common/Kbuild	2026-12-24 23:23:24.862452802 -0500
+@@ -6,6 +6,8 @@
+ ccflags-y += -D WMT_PLAT_ALPS=1 -D WMT_UART_RX_MODE_WORK=0 -D WMT_SDIO_MODE=1 -D WMT_CREATE_NODE_DYNAMIC=1
+ ccflags-y += -D WMT_DBG_SUPPORT=1 -D CFG_WMT_STEP
+ ccflags-y += -include $(src)/../include/wcn_compat.h
++# FM radio: switches it on and off through this driver
++ccflags-y += -DCONFIG_MTK_FMRADIO=1
+ ccflags-y += -I$(src) -I$(src)/common_main/linux/include -I$(src)/common_main/linux/pri/include
+ ccflags-y += -I$(src)/common_main/platform/include -I$(src)/common_main/core/include
+ ccflags-y += -I$(src)/common_main/include -I$(src)/common_detect/drv_init/inc -I$(src)/common_detect
+diff -ruN a/fm/core/fm_main.c b/fm/core/fm_main.c
+--- a/fm/core/fm_main.c	2026-12-24 23:23:24.846412007 -0500
++++ b/fm/core/fm_main.c	2026-12-24 23:15:53.000000000 -0500
+@@ -2246,7 +2246,7 @@
+ 	g_fm_struct->wholechiprst = true;
+ 
+ 	FM_UNLOCK(fm_ops_lock);
+-	g_dbg_level = 0xfffffff5;
++	g_dbg_level = 0xffffffe4;
+ }
+ 
+ void fm_pwroff_work_func(struct work_struct *work)
+diff -ruN a/fm/core/fm_module.c b/fm/core/fm_module.c
+--- a/fm/core/fm_module.c	2026-12-24 23:23:24.846484363 -0500
++++ b/fm/core/fm_module.c	2026-12-24 23:15:53.000000000 -0500
+@@ -33,7 +33,7 @@
+ 
+ #define FM_PROC_FILE		"fm"
+ 
+-unsigned int g_dbg_level = 0xfffffff5;	/* Debug level of FM */
++unsigned int g_dbg_level = 0xffffffe4;	/* Debug level of FM */
+ 
+ #define FM_NO_LNA_PIN 0xffffffff
+ unsigned int g_fm_lna_pin_num = FM_NO_LNA_PIN;
+@@ -75,10 +75,9 @@
+ static ssize_t fm_proc_read(struct file *file, char __user *buf, size_t count, loff_t *ppos);
+ static ssize_t fm_proc_write(struct file *file, const char *buffer, size_t count, loff_t *ppos);
+ 
+-static const struct file_operations fm_proc_ops = {
+-	.owner = THIS_MODULE,
+-	.read = fm_proc_read,
+-	.write = fm_proc_write,
++static const struct proc_ops fm_proc_ops = {
++	.proc_read = fm_proc_read,
++	.proc_write = fm_proc_write,
+ };
+ 
+ #ifdef CONFIG_COMPAT
+@@ -1423,7 +1422,7 @@
+ 		return ret;
+ 	}
+ #ifndef FM_DEV_STATIC_ALLOC
+-	plat->cls = class_create(THIS_MODULE, FM_NAME);
++	plat->cls = class_create(FM_NAME);
+ 
+ 	if (IS_ERR(plat->cls)) {
+ 		ret = PTR_ERR(plat->cls);
+@@ -1583,13 +1582,12 @@
+ 	return ret;
+ }
+ 
+-static signed int mt_fm_remove(struct platform_device *pdev)
++static void mt_fm_remove(struct platform_device *pdev)
+ {
+ 	WCN_DBG(FM_NTC | MAIN, "%s\n", __func__);
+ 
+ 	fm_mod_destroy(g_fm);
+ 	g_fm = NULL;
+-	return 0;
+ }
+ 
+ static struct platform_device *pr_fm_device;
+diff -ruN a/fm/core/fm_patch.c b/fm/core/fm_patch.c
+--- a/fm/core/fm_patch.c	2026-12-24 23:23:24.846528922 -0500
++++ b/fm/core/fm_patch.c	2026-12-24 23:04:38.000000000 -0500
+@@ -36,8 +36,8 @@
+ 	if (data->ret) {
+ 		WCN_DBG(FM_ERR | CHIP, "Failed to load firmware \"%s\"\n",
+ 			data->filename);
+-		release_firmware(fw);
+ 		data->ret = -FM_EPATCH;
++		complete(&data->comp);	/* [port] a missing file must not hang the caller */
+ 		return 0;
+ 	}
+ 	WCN_DBG(FM_NTC | CHIP, "load firmware \"%s\" ok\n", data->filename);
+diff -ruN a/fm/core/fm_reg_utils.c b/fm/core/fm_reg_utils.c
+--- a/fm/core/fm_reg_utils.c	2026-12-24 23:23:24.846628655 -0500
++++ b/fm/core/fm_reg_utils.c	2026-12-24 23:04:56.000000000 -0500
+@@ -31,7 +31,7 @@
+ 	void *vir_addr = NULL;
+ 
+ 	request_mem_region(addr, size, "FM_TEMP_READ");
+-	vir_addr = ioremap_nocache(addr, size);
++	vir_addr = ioremap(addr, size);
+ 	if (!vir_addr) {
+ 		WCN_DBG(FM_ERR | CHIP, "Cannot remap address.\n");
+ 		return -1;
+@@ -53,7 +53,7 @@
+ 	void *vir_addr = NULL;
+ 
+ 	request_mem_region(addr, size, "FM_TEMP_WRITE");
+-	vir_addr = ioremap_nocache(addr, size);
++	vir_addr = ioremap(addr, size);
+ 	if (!vir_addr) {
+ 		WCN_DBG(FM_ERR | CHIP, "Cannot remap address.\n");
+ 		return -1;
+diff -ruN a/fm/core/fm_utils.c b/fm/core/fm_utils.c
+--- a/fm/core/fm_utils.c	2026-12-24 23:23:24.846660572 -0500
++++ b/fm/core/fm_utils.c	2026-12-24 23:04:38.000000000 -0500
+@@ -447,7 +447,7 @@
+ 	struct timer_list *timerlist = (struct timer_list *)thiz->priv;
+ 
+ 	thiz->flag &= ~FM_TIMER_FLAG_ACTIVATED;
+-	del_timer(timerlist);
++	timer_delete(timerlist);
+ 
+ 	return 0;
+ }
+diff -ruN a/fm/fmradio_drv.mod.c b/fm/fmradio_drv.mod.c
+--- a/fm/fmradio_drv.mod.c	1969-12-31 19:00:00.000000000 -0500
++++ b/fm/fmradio_drv.mod.c	2026-12-24 23:04:58.000000000 -0500
+@@ -0,0 +1,21 @@
++#include <linux/module.h>
++#include <linux/export-internal.h>
++#include <linux/compiler.h>
++
++MODULE_INFO(name, KBUILD_MODNAME);
++
++__visible struct module __this_module
++__section(".gnu.linkonce.this_module") = {
++	.name = KBUILD_MODNAME,
++	.init = init_module,
++#ifdef CONFIG_MODULE_UNLOAD
++	.exit = cleanup_module,
++#endif
++	.arch = MODULE_ARCH_INIT,
++};
++
++KSYMTAB_DATA(g_dbg_level, "");
++SYMBOL_FLAGS(g_dbg_level, 0x00);
++
++MODULE_INFO(depends, "wmt_drv");
++
+diff -ruN a/fm/inc/fm_main.h b/fm/inc/fm_main.h
+--- a/fm/inc/fm_main.h	2026-12-24 23:23:24.846996788 -0500
++++ b/fm/inc/fm_main.h	2026-12-24 23:04:38.000000000 -0500
+@@ -224,12 +224,12 @@
+ 	signed int retryCnt;	/* GPS mnl can decide retry times */
+ 	signed int ageThd;		/* GPS 3D fix time diff threshold */
+ 	signed int driftThd;	/* GPS RTC drift threshold */
+-	struct timeval tvThd;	/* time value diff threshold */
++	struct __kernel_old_timeval tvThd;	/* time value diff threshold */
+ 	signed int age;		/* GPS 3D fix time diff */
+ 	signed int drift;		/* GPS RTC drift */
+ 	union {
+ 		unsigned long stamp;	/* time stamp in jiffies */
+-		struct timeval tv;	/* time stamp value in RTC */
++		struct __kernel_old_timeval tv;	/* time stamp value in RTC */
+ 	};
+ 	signed int flag;		/* rw flag */
+ };
+diff -ruN a/fm/Makefile b/fm/Makefile
+--- a/fm/Makefile	1969-12-31 19:00:00.000000000 -0500
++++ b/fm/Makefile	2026-12-24 23:04:38.000000000 -0500
+@@ -0,0 +1,8 @@
++# SPDX-License-Identifier: GPL-2.0
++# FM radio of the MT6631, from MediaTek's published driver
++ccflags-y += -DMT6631_FM -DCFG_FM_CONNAC2=0 -DWMT_IDC_SUPPORT=0 -DCONFIG_MTK_WCN_ARM64 -DMTK_WCN_WMT_STP_EXP_SYMBOL_ABSTRACT
++ccflags-y += -I$(src)/../include -I$(src)/inc -I$(src)/plat/inc -I$(src)/chips/mt6631/inc -I$(src)/../common/common_main/include -I$(src)/../common/common_main/linux/include
++ccflags-y += -Wno-missing-prototypes -Wno-missing-declarations -Wno-unused-function -Wno-unused-variable -Wno-implicit-fallthrough
++obj-$(CONFIG_MTK_FMRADIO) += fmradio_drv.o
++fmradio_drv-y := core/fm_module.o core/fm_main.o core/fm_config.o core/fm_rds_parser.o core/fm_patch.o core/fm_utils.o core/fm_link.o \
++	core/fm_eint.o core/fm_cmd.o core/fm_reg_utils.o plat/legacy_wmt.o chips/mt6631/pub/mt6631_fm_rds.o chips/mt6631/pub/mt6631_fm_lib.o
+diff -ruN a/Makefile b/Makefile
+--- a/Makefile	2026-12-24 23:23:24.858463468 -0500
++++ b/Makefile	2026-12-24 23:23:24.856928078 -0500
+@@ -2,3 +2,4 @@
+ obj-$(CONFIG_MTK_WCN_CONSYS) += btif/ common/ adaptor/
+ obj-$(CONFIG_MTK_WCN_GEN3) += wlan/gen3/
+ obj-$(CONFIG_MTK_WCN_BT_HCI) += bt/
++obj-$(CONFIG_MTK_FMRADIO) += fm/

@@ -13,6 +13,7 @@ bnep
 btif
 cfg80211
 da280
+fmradio_drv
 gc2375
 hci_stp
 hidp

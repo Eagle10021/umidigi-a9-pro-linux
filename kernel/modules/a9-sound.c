@@ -2,13 +2,16 @@
 /*
  * Sound card of the UMIDIGI A9 Pro: MT6771's sound block, the MT6358's converters, and an AW87339 speaker amplifier.
  * The amplifier's settings are the ones Android loads from aw87339_kspk.bin.
+ * The FM radio is a sound input of its own: it sends 32 kHz inside the chip, and a converter there makes 48 kHz of it.
  */
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <sound/jack.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
@@ -90,6 +93,59 @@ static struct i2c_driver amp_driver = {
 	.remove = amp_remove,
 };
 
+/* The FM radio's way into the sound block. Settings as in MediaTek's setConnsysI2SAsrc(). */
+#define CONN5_1 0x0914		/* what the second recording path takes: left */
+#define CONN6_1 0x0918		/* and right; the radio is input 34 and 35 */
+#define FM_I2S 0x0c78
+#define FM_CONVERT(n) (0x0c80 + 4 * (n))
+
+static struct regmap *afe;
+
+static int fm_trigger(struct snd_pcm_substream *substream, int cmd, struct snd_soc_dai *dai)
+{
+	static const struct reg_sequence start[] = {
+		{ FM_CONVERT(3), 0x001e0000 }, { FM_CONVERT(4), 0x00140000 },
+		{ FM_CONVERT(5), 0x00ff5987 }, { FM_CONVERT(6), 0x00007ef4 },
+		{ FM_CONVERT(5), 0x00ff5986 }, { FM_CONVERT(5), 0x00ff5987 },
+		{ FM_CONVERT(9), 0x00036000 }, { FM_CONVERT(10), 0x0002fc00 },
+	};
+
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+		/* the radio gives the clock; I2S, 16 bits; converted to rate 10, which is 48 kHz */
+		regmap_update_bits(afe, FM_I2S, 0xfffffffe, 10 << 8 | BIT(3) | BIT(2));
+		regmap_multi_reg_write_bypassed(afe, start, ARRAY_SIZE(start));
+		regmap_update_bits(afe, FM_CONVERT(2), BIT(16), 0);
+		regmap_write_bits(afe, FM_CONVERT(0), BIT(6) | BIT(4) | BIT(0), BIT(6) | BIT(4) | BIT(0));
+		regmap_update_bits(afe, CONN5_1, BIT(2), BIT(2));
+		regmap_update_bits(afe, CONN6_1, BIT(3), BIT(3));
+		return regmap_update_bits(afe, FM_I2S, BIT(0), BIT(0));
+	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
+		regmap_update_bits(afe, CONN5_1, BIT(2), 0);
+		regmap_update_bits(afe, CONN6_1, BIT(3), 0);
+		regmap_update_bits(afe, FM_I2S, BIT(0), 0);
+		regmap_write_bits(afe, FM_CONVERT(0), BIT(6) | BIT(4) | BIT(0), 0);
+		return regmap_update_bits(afe, FM_I2S, BIT(6), BIT(6));
+	}
+	return 0;
+}
+
+static const struct snd_soc_dai_ops fm_ops = { .trigger = fm_trigger };
+static struct snd_soc_dai_driver fm_dai = {
+	.name = "a9-fm",
+	.capture = {
+		.stream_name = "FM Radio",
+		.channels_min = 2,
+		.channels_max = 2,
+		.rates = SNDRV_PCM_RATE_48000,
+		.formats = SNDRV_PCM_FMTBIT_S16_LE,
+	},
+	.ops = &fm_ops,
+};
+static const struct snd_soc_component_driver fm_component = { .name = "a9-fm" };
+
 static int speaker_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *k, int event)
 {
 	return amp_switch(SND_SOC_DAPM_EVENT_ON(event));
@@ -102,6 +158,7 @@ static const struct snd_soc_dapm_widget a9_widgets[] = {
 	SND_SOC_DAPM_MIC("Main Mic", NULL),
 	SND_SOC_DAPM_MIC("Headset Mic", NULL),
 	SND_SOC_DAPM_MIC("Second Mic", NULL),
+	SND_SOC_DAPM_MIC("FM Antenna", NULL),
 };
 
 static const struct snd_kcontrol_new a9_controls[] = {
@@ -119,6 +176,8 @@ static const struct snd_soc_dapm_route a9_routes[] = {
 	{ "AIN0", NULL, "Main Mic" },
 	{ "AIN1", NULL, "Headset Mic" },
 	{ "AIN2", NULL, "Second Mic" },
+	{ "FM Radio", NULL, "FM Antenna" },
+	{ "UL2", NULL, "FM Radio" },
 };
 
 static int a9_startup(struct snd_pcm_substream *substream)
@@ -145,6 +204,15 @@ SND_SOC_DAILINK_DEFS(codec,
 	DAILINK_COMP_ARRAY(COMP_CODEC("mt6358-sound", "mt6358-snd-codec-aif1")),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 
+SND_SOC_DAILINK_DEFS(radio,
+	DAILINK_COMP_ARRAY(COMP_CPU("UL2")),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+SND_SOC_DAILINK_DEFS(tuner,
+	DAILINK_COMP_ARRAY(COMP_CPU("a9-fm")),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+
 static struct snd_soc_dai_link a9_links[] = {
 	{
 		.name = "Playback",
@@ -169,6 +237,21 @@ static struct snd_soc_dai_link a9_links[] = {
 		.no_pcm = 1,
 		.ignore_suspend = 1,
 		SND_SOC_DAILINK_REG(codec),
+	},
+	{
+		.name = "Radio",
+		.stream_name = "Radio",
+		.trigger = { SND_SOC_DPCM_TRIGGER_PRE, SND_SOC_DPCM_TRIGGER_PRE },
+		.dynamic = 1,
+		.capture_only = 1,
+		.ops = &a9_ops,
+		SND_SOC_DAILINK_REG(radio),
+	},
+	{
+		.name = "Tuner",
+		.no_pcm = 1,
+		.capture_only = 1,
+		SND_SOC_DAILINK_REG(tuner),
 	},
 };
 
@@ -220,6 +303,16 @@ static int card_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, -EINVAL, "no mediatek,platform\n");
 	for (i = 0; i < ARRAY_SIZE(a9_links); i++)
 		a9_links[i].platforms->of_node = platform;
+	afe = syscon_node_to_regmap(platform->parent);
+	if (IS_ERR(afe)) {
+		of_node_put(platform);
+		return dev_err_probe(&pdev->dev, PTR_ERR(afe), "no registers for the radio's sound\n");
+	}
+	i = devm_snd_soc_register_component(&pdev->dev, &fm_component, &fm_dai, 1);
+	if (i) {
+		of_node_put(platform);
+		return dev_err_probe(&pdev->dev, i, "radio input\n");
+	}
 	a9_card.dev = &pdev->dev;
 	i = devm_snd_soc_register_card(&pdev->dev, &a9_card);
 	of_node_put(platform);

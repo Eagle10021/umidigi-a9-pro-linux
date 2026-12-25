@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Radio
+Comment=FM radio, with the headphones as antenna
+Exec=/usr/local/bin/radio-app
+Icon=local.a9.Radio
+Categories=AudioVideo;Audio;Tuner;
+StartupWMClass=local.a9.Radio

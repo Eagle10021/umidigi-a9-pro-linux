@@ -11,7 +11,7 @@ MediaTek MT6771 (Helio P60), which is close enough to the MT8183 that much of ma
 | Light and proximity | STK333x at 0x47 | stk3310, changed |
 | Motion, compass | DA280 at 0x26, MMC5603 at 0x30 | da280, mmc5633 |
 | Thermometer | FM78100 at 0x44 | `thermometer`, talks to it directly |
-| Wi-Fi, Bluetooth, FM | MT6631 | MediaTek's driver, moved to 7.3 |
+| Wi-Fi, Bluetooth, FM | MT6631 | MediaTek's drivers, moved to 7.3 |
 | Front camera | Sony IMX576 on i2c 4 at 0x10, 24 MP read out as 6 | `imx576`, written for this phone; receiver and memory writer from cosmo-linux618 |
 | Small camera, back | GalaxyCore GC2375 on i2c 4 at 0x17, 2 MP | `gc2375` from linux-perpetua, with two more supplies |
 | Fingerprint sensor | Sunwave 8273, on plain pins | `finger/reader.py`, talks to it directly |
@@ -40,6 +40,15 @@ Android read it inside the phone's secure part. Here an ordinary service with ro
 - **How strict it is:** 0.80 or more unlocks. About 2000 comparisons that must not match reached 0.79 at most, but most of them were mirrored copies, and all came from one person's fingers. That is a small test: treat it as a convenience, not as strong protection.
 - **Where fingers are kept:** as pictures in `/var/lib/finger`, readable only for root and not encrypted. Someone who can read the phone's storage can read them.
 - **Who may add fingers:** only root and the Settings app, which asks for the PIN.
+
+## The FM radio
+
+- **The receiver** is part of the MT6631. Its driver, `fmradio_drv`, only answers if the shared wireless driver was built with `CONFIG_MTK_FMRADIO`.
+- **The antenna** is the cable of wired headphones. Without one, the strongest station measured -99 dBm; with one, -73.
+- **The sound** never leaves the chip as a radio signal: the receiver sends 32 kHz to the sound block, which converts it to 48 kHz. `a9-sound.c` makes it a sound input of its own (`hw:A9Pro,3`), separate from the microphones. It is input 34 and 35 of the sound block, taken by the second recording path.
+- **Stations' text (RDS)** starts when it is switched on once after the receiver. Switching it off and on again while tuned stops it until the next tune.
+- **Channels** lie at odd tenths in North America, 87.5 and every 0.2 MHz, and every 0.1 MHz elsewhere. The app goes by `/etc/wifi-country`.
+- **A fast scan** of 103 channels takes 4 seconds with the driver's quick tune, instead of 23.
 
 ## The cameras
 
