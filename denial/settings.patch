@@ -437,6 +437,120 @@ index 0000000..5000e28
 +        assert!(app("x", "rubbish").is_none());
 +    }
 +}
+diff --git a/apps/settings/src/phone_living.rs b/apps/settings/src/phone_living.rs
+new file mode 100644
+index 0000000..f185042
+--- /dev/null
++++ b/apps/settings/src/phone_living.rs
+@@ -0,0 +1,108 @@
++//! The living wallpaper of this phone: the program `living-wallpaper` moves
++//! the wallpaper with the phone's tilt. It follows this small file; it is
++//! missing elsewhere, and then the wallpaper page has none of this.
++
++use std::path::{Path, PathBuf};
++
++const PROGRAM: &str = "/usr/local/bin/living-wallpaper";
++/// The highest level at which it can pause, in percent.
++pub const MOST: u32 = 50;
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Living {
++    pub on: bool,
++    /// The contour lines and the triangle in front of the picture.
++    pub lines: bool,
++    /// Pauses at this battery level and below while unplugged, 0 for never.
++    pub pause: u32,
++}
++
++impl Default for Living {
++    fn default() -> Self {
++        Self {
++            on: true,
++            lines: true,
++            pause: 20,
++        }
++    }
++}
++
++fn file() -> Option<PathBuf> {
++    let base = std::env::var_os("XDG_CONFIG_HOME")
++        .map(PathBuf::from)
++        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
++    Some(base.join("denial/living-wallpaper.conf"))
++}
++
++fn parse(text: &str) -> Living {
++    let mut living = Living::default();
++    for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
++        match key.trim() {
++            "on" => living.on = value.trim() == "true",
++            "lines" => living.lines = value.trim() == "true",
++            "pause" => {
++                if let Ok(pause) = value.trim().parse::<u32>() {
++                    living.pause = pause.min(MOST);
++                }
++            }
++            _ => {}
++        }
++    }
++    living
++}
++
++fn text(living: &Living) -> String {
++    format!(
++        "[living]\non={}\nlines={}\npause={}\n",
++        living.on, living.lines, living.pause
++    )
++}
++
++pub fn read() -> Option<Living> {
++    Path::new(PROGRAM).exists().then(|| {
++        file()
++            .and_then(|file| std::fs::read_to_string(file).ok())
++            .map(|text| parse(&text))
++            .unwrap_or_default()
++    })
++}
++
++pub fn save(living: &Living) -> std::io::Result<()> {
++    let file = file().ok_or(std::io::ErrorKind::NotFound)?;
++    let new = file.with_extension("conf.new");
++    std::fs::write(&new, text(living))?;
++    std::fs::rename(new, file)
++}
++
++/// The level of a slider for a percentage, and back in steps of 5.
++pub fn level(pause: u32) -> f32 {
++    pause as f32 / MOST as f32
++}
++
++pub fn pause(level: f32) -> u32 {
++    (level.clamp(0.0, 1.0) * MOST as f32 / 5.0).round() as u32 * 5
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn keeps_what_was_chosen() {
++        let living = Living {
++            on: false,
++            lines: false,
++            pause: 35,
++        };
++        assert_eq!(parse(&text(&living)), living);
++        assert_eq!(parse(""), Living::default());
++        assert_eq!(parse("pause=900").pause, MOST);
++    }
++
++    #[test]
++    fn the_slider_goes_both_ways() {
++        for percent in (0..=MOST).step_by(5) {
++            assert_eq!(pause(level(percent)), percent);
++        }
++    }
++}
 diff --git a/apps/settings/src/phone_power.rs b/apps/settings/src/phone_power.rs
 new file mode 100644
 index 0000000..210b89d
@@ -1297,6 +1411,100 @@ index 0000000..edb06a8
 +            }
 +        }
 +        cx.notify();
++    }
++}
+diff --git a/apps/settings/src/settings/phone_living.rs b/apps/settings/src/settings/phone_living.rs
+new file mode 100644
+index 0000000..62cc9ba
+--- /dev/null
++++ b/apps/settings/src/settings/phone_living.rs
+@@ -0,0 +1,88 @@
++//! The living wallpaper's card on the page of wallpaper and style.
++
++use std::rc::Rc;
++
++use gpui::{Context, Div, prelude::*};
++
++use super::{Layer, Settings};
++use crate::phone_living::{self, Living};
++
++impl Settings {
++    pub(super) fn open_living(&mut self) {
++        self.living = phone_living::read();
++    }
++
++    fn change_living(
++        &mut self,
++        save: bool,
++        cx: &mut Context<Self>,
++        change: impl FnOnce(&mut Living),
++    ) {
++        let Some(living) = &mut self.living else {
++            return;
++        };
++        change(living);
++        if save && let Err(error) = phone_living::save(living) {
++            eprintln!("settings: living wallpaper: {error}");
++            self.note("Could not save it", cx);
++        }
++        cx.notify();
++    }
++
++    pub(super) fn living_card(&self, layer: Layer, cx: &mut Context<Self>) -> Option<Div> {
++        let living = self.living.as_ref()?;
++        let live = layer.live();
++        let (on, lines) = (living.on, living.lines);
++        let row = self
++            .row(
++                "living-on",
++                None,
++                "Move with the phone",
++                Some("Near things in the picture shift more than far ones when you tilt it. It rests under apps and on the lock screen.".into()),
++                (false, !on),
++            )
++            .child(self.toggle(on));
++        let mut card = self.labelled("Living wallpaper").child(self.live(
++            row,
++            live,
++            cx,
++            move |this, _, cx| this.change_living(true, cx, |living| living.on = !on),
++        ));
++        if on {
++            let row = self
++                .row(
++                    "living-lines",
++                    None,
++                    "Lines and triangle",
++                    Some("Float in front of the picture".into()),
++                    (false, false),
++                )
++                .child(self.toggle(lines));
++            card = card
++                .child(self.live(row, live, cx, move |this, _, cx| {
++                    this.change_living(true, cx, |living| living.lines = !lines)
++                }))
++                .child(self.slider_row(
++                    "living-pause",
++                    None,
++                    "Pause on low battery",
++                    Some("Holds still at this level and below, until you charge".into()),
++                    if living.pause == 0 {
++                        "Never".into()
++                    } else {
++                        format!("{} %", living.pause).into()
++                    },
++                    phone_living::level(living.pause),
++                    live,
++                    (false, true),
++                    cx,
++                    Rc::new(|this, level, done, cx| {
++                        this.change_living(done, cx, |living| {
++                            living.pause = phone_living::pause(level)
++                        })
++                    }),
++                ));
++        }
++        Some(card)
 +    }
 +}
 diff --git a/apps/settings/src/settings/phone_power.rs b/apps/settings/src/settings/phone_power.rs
