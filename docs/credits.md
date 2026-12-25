@@ -19,4 +19,4 @@
 - Icons: [Material Symbols](https://github.com/google/material-design-icons) by Google, Apache-2.0. Lettering: [Outfit](https://github.com/Outfitio/Outfit-Fonts), OFL-1.1.
 - The keyboard's arrangement follows Google's Gboard, without any of its code or files.
 
-**Made by** Eagle10021, who owns the phone, took it apart, chose what it should do, and tested it by hand. The code and texts were written with an LLM.
+**Made by** Eagle10021, who owns the phone, took it apart, chose what it should do, and tested it by hand. The code and texts were written with the help of an LLM.

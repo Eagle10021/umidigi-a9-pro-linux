@@ -87,6 +87,6 @@ This stands on other people's work, above all [Denial](https://github.com/denial
 
 Kernel parts and the files here are GPL-2.0, unless a file says otherwise. The patches in `denial/` are GPL-3.0-or-later, like the programs they change.
 
-Made with an LLM and tested by hand on the real phone. No picture here comes from an LLM: the header and icons are drawn by the scripts in this repository, and the wallpaper is Claude Monet's *Spring Flowers* (1864). The phone in the film is called Estella, a name its owner gave it.
+Made with the help of an LLM and tested by hand on the real phone. No picture here comes from an LLM: the header and icons are drawn by the scripts in this repository, and the wallpaper is Claude Monet's *Spring Flowers* (1864). The phone in the film is called Estella, a name I gave it.
 
 Not connected with UMIDIGI, MediaTek, Denial or any other company or project named here.
