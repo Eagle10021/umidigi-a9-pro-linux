@@ -1,17 +1,30 @@
 #!/bin/sh
-# Reconnects Wi-Fi when the router stops answering while the link still claims to be up.
-# The driver itself needs minutes to notice this.
-bad=0; seen=
-while sleep 15; do
+# Reconnects Wi-Fi when the router stops answering while the link still claims to be up (the driver itself needs minutes to notice),
+# and tries again when a connection was lost. Where the signal is weak, the exchange of keys can fail; NetworkManager takes
+# that for a wrong password and gives up for good.
+bad=0; seen=; lost=0; next=1
+
+state() { nmcli -g "$1" device show wlan0 2>/dev/null; }
+again() {
+	[ "$(nmcli radio wifi)" = enabled ] || { seen=; return; }	# switched off by the user
+	case "$(state GENERAL.STATE)" in 30*) ;; *) return ;; esac	# 30: disconnected; anything else is still under way
+	case "$(state GENERAL.REASON)" in 39*) seen=; return ;; esac	# 39: disconnected by the user
+	lost=$((lost + 1)); [ $lost -ge $next ] || return
+	echo "connection lost, trying again"
+	nmcli --wait 25 device connect wlan0 >/dev/null 2>&1
+	lost=0; next=$((next * 2)); [ $next -le 16 ] || next=16		# at first every 15 seconds, later every 4 minutes
+}
+
+while sleep "${WATCH_EVERY:-15}"; do
 	gw=$(ip -4 route show default dev wlan0 2>/dev/null | awk '{print $3; exit}')
-	[ -n "$gw" ] || { bad=0; continue; }
+	[ -n "$gw" ] || { bad=0; [ -z "$seen" ] || again; continue; }
 	if ping -c 1 -W 2 -I wlan0 "$gw" >/dev/null 2>&1; then
-		bad=0; seen=$gw; continue
+		bad=0; seen=$gw; lost=0; next=1; continue
 	fi
 	[ "$seen" = "$gw" ] || continue		# a router that never answers pings says nothing
 	bad=$((bad + 1))
 	[ $bad -ge 3 ] || { ping -c 1 -W 2 -I wlan0 "$gw" >/dev/null 2>&1 && bad=0; continue; }
 	echo "router $gw does not answer, reconnecting"
 	wpa_cli -i wlan0 reassociate >/dev/null 2>&1 || nmcli device reapply wlan0
-	bad=0; sleep 30
+	bad=0; sleep "${WATCH_REST:-30}"
 done
