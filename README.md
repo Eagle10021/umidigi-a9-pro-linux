@@ -8,7 +8,7 @@ You can try it from an SD card first and keep Android as it is.
 
 **On the right** is the real phone starting, filmed with another one. The animation begins about a second into the kernel, and its triangle becomes a window onto your home screen.
 
-**[Install](docs/install.md)** &nbsp;/&nbsp; **[Hardware](docs/hardware.md)** &nbsp;/&nbsp; **[Findings](docs/findings.md)** &nbsp;/&nbsp; **[Denial](docs/denial.md)** &nbsp;/&nbsp; **[Your phone's name](docs/name.md)**
+**[Install](docs/install.md)** &nbsp;/&nbsp; **[Hardware](docs/hardware.md)** &nbsp;/&nbsp; **[Findings](docs/findings.md)** &nbsp;/&nbsp; **[Changelog](CHANGELOG.md)** &nbsp;/&nbsp; **[Denial](docs/denial.md)** &nbsp;/&nbsp; **[Your phone's name](docs/name.md)**
 
 > [!WARNING]
 > **This has run on exactly one phone.** The A9 Pro was sold with different boards, screens and memory sizes. Yours has to say `g2029upt_v1_gi_ym_a9pro64_r`; the tools stop if it does not.

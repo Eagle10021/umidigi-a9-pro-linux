@@ -1,0 +1,56 @@
+# Changelog
+
+The big steps first, then what changed in each version.
+
+## Milestones
+
+| When | What |
+|:--|:--|
+| 24 December 2026, 20:13 | Graphics at 698 MHz, the most the chip accepts. Android ran it at 640 |
+| 24 December 2026, evening | First photo with the front camera |
+| 24 December 2026, 17:11 | Deep sleep passes its battery test, up to 16 minutes at a time |
+| 24 December 2026, about 13:00 | The fingerprint sensor answers, as a touch pad |
+| 24 December 2026, 11:25 | This repository, and the first download |
+| 24 December 2026, about 01:00 | The chip goes into deep sleep and wakes up again, for the first time |
+| 23 December 2026, 21:35 | A dark phone needs 269 mA instead of 398 |
+| 23 December 2026, 17:56 | Linux starts from the phone's own storage. Android is gone |
+| 23 December 2026, 16:27 | Sound, vibration, Wi-Fi and Bluetooth |
+| 23 December 2026, 15:26 | Sensors, brightness and the side button |
+| 23 December 2026, 15:00 | Smooth: pictures go straight from the graphics chip to the panel, at its own 55.55 Hz |
+| 23 December 2026, 14:37 | Touch |
+| 23 December 2026, 14:12 | Debian and Denial run from an SD card |
+| 23 December 2026 | Linux starts on the phone and shows a picture |
+
+**Still ahead:** a desktop on a second screen, docks with keyboard and mouse, unlocking with a finger, the two small cameras on the back, and FM radio.
+
+## Not released yet
+
+These are in the repository, but not in a download.
+
+### Added
+
+- **Front camera:** a driver, and an app with a timer and brightness by a tap.
+- **Store** that shows the apps from Flathub that fit a phone.
+- **Fingerprint sensor as a touch pad:** swipes, taps and holds do what you choose in Settings.
+- **Power button pressed twice** does what you choose, as the side button already did.
+- **New start:** the triangle of the animation opens onto the home screen, with no loading screen in between.
+- **New icons,** drawn by a script in this repository.
+- **Compressed swap,** so more apps stay open.
+- **[Findings](docs/findings.md),** a page about how far this hardware goes.
+
+### Changed
+
+- The graphics chip runs at up to 698 MHz, up from 640.
+- Gestures bring an app that is already open to the front instead of starting it again.
+- Deep sleep is safer to try: it has now passed a test on battery. It is still off until you switch it on.
+- The README is new, with a sharper film of the phone starting.
+
+## 0.1.0, 24 December 2026
+
+The first download: a kernel for trying Linux from an SD card or from the phone's own storage. It needs the board `g2029upt_v1_gi_ym_a9pro64_r`.
+
+- Linux 7.3 with drivers for the screen, touch, sound, sensors, radio, battery and flashlight.
+- Debian 13 and Denial, with a keyboard, lock screen and quick settings made for a phone.
+- A menu for the cable: share files, share the internet, or only charge.
+- Fast charging and a charge limit, with switches in Settings.
+- Tools to back up Android, write the recovery and build the system.
