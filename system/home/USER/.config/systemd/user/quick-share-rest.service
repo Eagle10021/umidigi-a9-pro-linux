@@ -1,0 +1,12 @@
+[Unit]
+Description=Quick Share listens only while the screen is lit
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/quick-share-rest
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=graphical-session.target

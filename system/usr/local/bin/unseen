@@ -1,0 +1,114 @@
+#!/usr/bin/python3
+"""Unseen: what surrounds the phone as a landscape. Magnetism, Wi-Fi, light and every Bluetooth thing are hills; movement makes waves. It only listens, keeps nothing, and stops when the window is not shown."""
+import hashlib, math, os, pathlib, socket, struct, sys, threading, time
+sys.path[:0] = ["/usr/local/lib/a9", "/usr/local/lib/a9/unseen"]
+import numpy as np
+from endfield import *
+from gi.repository import Graphene
+from hearing import Ear, who
+from land import Land
+KINDS = {"magnet": ("Magnetism", "#FF6A4D"), "wifi": ("Wi-Fi", YELLOW), "light": ("Light", "#ECEBE6"), "blue": ("Bluetooth", "#6CB8FF")}
+CSS = ".fact { font-size: 20px; font-weight: 700; font-feature-settings: 'tnum'; } .tiny { font-size: 13px; }"; TINT = {k: [v * 255 for v in rgb(c)] for k, (_, c) in KINDS.items()}
+IIO = {(d / "name").read_text().strip(): d for d in pathlib.Path("/sys/bus/iio/devices").glob("iio:device*")}
+
+
+class Wifi:
+    """Strength of the phone's own connection in dBm, from the kernel (nl80211)."""
+    def __init__(self):
+        self.s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 16); self.s.settimeout(1); self.s.bind((0, 0)); self.card = socket.if_nametoindex("wlan0"); self.family = struct.unpack("H", self.ask(16, 3, 1, 0, struct.pack("HH8s", 12, 2, b"nl80211\0"))[0][1][:2])[0]
+    @staticmethod
+    def parts(b):
+        while len(b) >= 4:
+            n, k = struct.unpack("HH", b[:4])
+            if n < 4: return
+            yield k & 0x3FFF, b[4:n]; b = b[(n + 3) & ~3:]
+    def ask(self, family, command, version, more, body):
+        self.s.send(struct.pack("IHHII", 20 + len(body), family, 1 | more, 7, 0) + struct.pack("BBH", command, version, 0) + body); out = []
+        while True:
+            data = self.s.recv(65536)
+            while len(data) >= 16:
+                n, kind = struct.unpack("IH", data[:6])
+                if kind in (2, 3): return out
+                out.append(dict(self.parts(data[20:n]))); data = data[(n + 3) & ~3:]
+            if not more: return out
+    def point(self):
+        """The access point's address; the driver answers only if asked for it."""
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM); N = "org.freedesktop.NetworkManager"
+        get = lambda path, what, name: bus.call_sync(N, path, "org.freedesktop.DBus.Properties", "Get", GLib.Variant("(ss)", (N + what, name)), None, 0, 800, None).unpack()[0]
+        card = bus.call_sync(N, "/org/freedesktop/NetworkManager", N, "GetDeviceByIpIface", GLib.Variant("(s)", ("wlan0",)), None, 0, 800, None).unpack()[0]
+        return bytes.fromhex(get(get(card, ".Device.Wireless", "ActiveAccessPoint"), ".AccessPoint", "HwAddress").replace(":", ""))
+    at, asked = None, 0
+    def strength(self):
+        try:
+            if time.monotonic() - self.asked > 8: self.asked = time.monotonic(); self.at = self.point()                       # walking about, it may move to another one
+        except GLib.Error: self.at = None
+        if not self.at: return
+        for station in self.ask(self.family, 17, 0, 0, struct.pack("HHIHH6s2x", 8, 3, self.card, 10, 6, self.at)):          # GET_STATION, STA_INFO, SIGNAL
+            info = dict(self.parts(station.get(21, b""))); near = info.get(7) or info.get(13)
+            if near: return struct.unpack("b", near[:1])[0]
+
+
+def read(sensor, *names):
+    try: return [float((IIO[sensor] / n).read_text()) for n in names]
+    except (OSError, KeyError, ValueError): return None
+
+
+class Work(threading.Thread):
+    """Reads the sensors and paints; the window only shows the picture."""
+    def __init__(self, tell):
+        super().__init__(daemon=True); self.tell = lambda *a: GLib.idle_add(lambda: (tell(*a), False)[1]); self.on, self.go, self.land, self.blue, self.lock = True, threading.Event(), Land(450, 700), {}, threading.Lock(); self.now, self.want, self.values, self.rate = {}, {}, {}, 0.
+        self.scale = (read("mmc5603", "in_magn_scale") or [1e-6])[0] * 100; self.rest, self.pull, self.tilt, self.shake, self.still = None, None, [0., 0.], 0., None
+        try: self.wifi = Wifi()
+        except (OSError, IndexError, struct.error): self.wifi = None
+    def heard(self, w, strength):
+        with self.lock: k = self.blue.get(w[0]); self.blue[w[0]] = (strength if k is None else k[0] * .7 + strength * .3, time.monotonic())
+
+    def sense(self, n):
+        m = read("mmc5603", *(f"in_magn_{c}_raw" for c in "xyz")); g = read("da280", *(f"in_accel_{c}_raw" for c in "xyz"))
+        if m:
+            m = np.array([(v - 524288) * self.scale for v in m]); self.rest = m if self.rest is None else self.rest + (m - self.rest) * .002; off = m - self.rest; far = float(np.linalg.norm(off)); self.values["magnet"] = f"{far:.0f} µT"              # against what is usual here; her own parts are magnetic too
+            side = off[:2] / (np.linalg.norm(off[:2]) + 4); self.want["magnet"] = (.5 + .2 * side[0], self.land.tall * .5 - .2 * side[1], .16 + min(1.1, math.log1p(far / 8) * .32), .17 + min(.12, far / 1500))
+        if g:
+            g = np.array(g) / 4200; self.still = g if self.still is None else self.still + (g - self.still) * .15; self.shake = max(self.shake * .9, min(.3, float(np.linalg.norm(g - self.still)) * .6)); self.tilt = [float(-self.still[0]) * .07, float(self.still[1]) * .07]
+        if n % 4 == 0 and (l := read("stk3310", "in_illuminance_raw")): self.values["light"] = f"{l[0]:.0f} lx"; self.want["light"] = (.77, self.land.tall * .22, min(1.1, math.log10(1 + l[0]) * .27), .2)
+        if n % 6 == 0 and self.wifi:
+            try: s = self.wifi.strength()
+            except OSError: s = None
+            self.values["wifi"] = f"{s} dBm" if s else "none"; self.want["wifi"] = (.24, self.land.tall * .25, min(1.1, max(0, (s + 92) / 52)) if s else 0, .19)
+        with self.lock:
+            now = time.monotonic(); self.blue = {k: v for k, v in self.blue.items() if now - v[1] < 12}; self.values["blue"] = str(len(self.blue))
+            for k in [k for k in self.want if k not in KINDS and k not in self.blue]: self.want[k] = (*self.want[k][:2], 0, self.want[k][3])
+            for k, (s, _) in self.blue.items(): d = hashlib.blake2b(k.encode(), digest_size=4).digest(); self.want[k] = (.1 + .8 * d[0] / 255, self.land.tall * (.55 + .4 * d[1] / 255), .1 + .75 * min(1, max(0, (s + 98) / 50)), .055 + .03 * d[2] / 255)
+
+    def run(self):
+        n = 0
+        while self.on:
+            self.go.wait(); begin = time.monotonic(); n += 1
+            if n % 3 == 1: self.sense(n // 3)
+            for k, w in self.want.items(): h = self.now.get(k) or [w[0], w[1], 0., w[3]]; self.now[k] = [a + (b - a) * .1 for a, b in zip(h, w)]
+            for k in [k for k, h in self.now.items() if h[2] < .004 and self.want[k][2] == 0]: del self.now[k], self.want[k]
+            p = self.land.picture([(*h, TINT.get(k, TINT["blue"])) for k, h in self.now.items()], begin, self.tilt, self.shake); self.tell(p, dict(self.values)); took = time.monotonic() - begin; self.rate = self.rate * .95 + took * .05; time.sleep(max(.012, .052 - took))
+
+
+class View(Gtk.Widget):
+    def __init__(self): super().__init__(hexpand=True, vexpand=True, overflow=Gtk.Overflow.HIDDEN); self.picture = None
+    def do_snapshot(self, snap):
+        if self.picture: snap.append_texture(self.picture, Graphene.Rect().init(0, 0, self.get_width(), self.get_height()))
+
+
+class App(Adw.Application):
+    def __init__(self): super().__init__(application_id="local.a9.Unseen"); self.window = None
+    def do_activate(self):
+        if self.window: return self.window.present()
+        dress(CSS); self.view = View(); row = box(across=True, even=True, gap=6); self.facts = {}
+        for k, (name, colour) in KINDS.items(): v = label("-", "fact", wrap=False); self.facts[k] = v; n = label(wrap=False); n.set_markup(f'<span foreground="{colour}">{name}</span>'); n.add_css_class("tiny"); row.append(box(v, n, gap=0))
+        page = Adw.ToolbarView(content=box(self.view, margins(row, 14, 10), gap=0)); page.add_top_bar(Adw.HeaderBar(title_widget=label("Unseen", "value"))); self.window = Adw.ApplicationWindow(application=self, title="Unseen", content=page, default_width=420, default_height=860)
+        self.work = Work(self.shown); self.ear = Ear(self.work.heard); self.window.connect("notify::suspended", lambda w, _: self.run_(not w.is_suspended())); self.window.connect("close-request", lambda *_: (self.run_(False), False)[1]); self.work.start(); self.run_(True); self.window.present()
+    def run_(self, yes): self.ear.listen(yes); (self.work.go.set if yes else self.work.go.clear)()
+    def shown(self, p, values):
+        h, w = p.shape[:2]; self.view.picture = Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(p.tobytes()), w * 3); self.view.queue_draw(); a, b = self.view.get_width(), self.view.get_height()
+        if a and b and self.work.land.h != (tall := round(self.work.land.w * b / a)): self.work.land.size(self.work.land.w, tall)
+        for k, v in values.items(): self.facts[k].get_label() == v or self.facts[k].set_label(v)
+
+
+if __name__ == "__main__": App().run(sys.argv[:1])

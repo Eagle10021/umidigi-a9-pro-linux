@@ -1,0 +1,101 @@
+#!/usr/bin/python3
+"""Hot and Cold: finds a lost Bluetooth thing by how loud it is. It only listens, only while this window is shown, and keeps nothing."""
+import collections, math, os, statistics, sys, time
+sys.path.insert(0, "/usr/local/lib/a9")
+from endfield import *
+from hearing import Ear, who
+COLD, HOT = "#6CB8FF", "#FF5A3C"
+FAINT, LOUD = -95, -45                   # signal strength where the triangle is empty and full
+LOST = 9                                 # seconds of silence; most things call about once a second
+WORDS = ((.2, "Cold"), (.42, "Cool"), (.64, "Warm"), (.86, "Hot"), (9, "Right here"))
+CSS = ".word { font-size: 54px; font-weight: 800; letter-spacing: -1.5px; } .line label { font-size: 16px; } .line .dim { font-size: 14px; }"
+
+
+class Thing:
+    def __init__(self, key): self.key, self.name, self.named, self.raw, self.past, self.level, self.at = key, "", False, collections.deque(maxlen=3), collections.deque(), None, 0.
+    def heard(self, strength, now=None):
+        now = now or time.monotonic(); gone = now - self.at
+        if gone > LOST: self.raw.clear(); self.past.clear(); self.level = None
+        self.raw.append(strength); middle = statistics.median(self.raw)             # one call bounced off a wall says little
+        self.level = middle if self.level is None else self.level + (middle - self.level) * (1 - math.exp(-gone / 1.4)); self.at = now
+        self.past.append((now, self.level))
+        while self.past[0][0] < now - 40: self.past.popleft()
+    def lost(self): return time.monotonic() - self.at > LOST
+    def near(self): return near(self.level) if self.level is not None else 0.
+    def trend(self):
+        then = [v for t, v in self.past if t < self.at - 3.5]; d = self.level - then[-1] if then else 0
+        return 1 if d > 3.5 else -1 if d < -3.5 else 0
+
+
+def near(level): return min(1., max(0., (level - FAINT) / (LOUD - FAINT)))
+def word(x): return next(w for top, w in WORDS if x < top)
+def heat(x):
+    a, b, k = (COLD, YELLOW, x * 2) if x < .5 else (YELLOW, HOT, x * 2 - 1); return [p + (q - p) * k for p, q in zip(rgb(a), rgb(b))]
+
+
+class App(Adw.Application):
+    def __init__(self): super().__init__(application_id="local.a9.HotCold"); self.window, self.things, self.sought, self.shown, self.all, self.rows = None, {}, None, 0., False, {}
+    def do_activate(self):
+        if self.window: return self.window.present()
+        dress(CSS); self.about = label("Listening", "dim", align=0); self.about.set_size_request(-1, 44); self.about.set_yalign(0); self.list = box(gap=8); self.more = button("", self.switch_all); self.more.set_visible(False); self.wake = button("Turn Bluetooth on", self.power, "main"); self.wake.set_visible(False)
+        top = box(label("What is lost?", "huge", align=0), self.about, gap=2, classes=("now",)); scroll = Gtk.ScrolledWindow(child=margins(box(top, self.wake, self.list, self.more, gap=16)), vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.title, self.word, self.tip = label("", "value", wrap=False), label("", "word", wrap=False), label("", "dim"); self.title.set_ellipsize(Pango.EllipsizeMode.END); self.tip.set_size_request(-1, 44); self.tip.set_yalign(0)
+        self.area = Gtk.DrawingArea(hexpand=True, vexpand=True); self.area.set_draw_func(self.draw); self.trail = Gtk.DrawingArea(hexpand=True, content_height=84); self.trail.set_draw_func(self.draw_trail)
+        self.view = Adw.NavigationView(); first = Adw.ToolbarView(content=scroll); first.add_top_bar(Adw.HeaderBar(title_widget=label("Hot and Cold", "value"))); self.view.add(Adw.NavigationPage(child=first, title="Hot and Cold", tag="list"))
+        second = Adw.ToolbarView(content=margins(box(self.area, self.word, self.tip, self.trail, gap=8))); second.add_top_bar(Adw.HeaderBar(title_widget=self.title)); self.seek_page = Adw.NavigationPage(child=second, title="Find", tag="find"); self.view.connect("popped", lambda *_: setattr(self, "sought", None))
+        self.window = Adw.ApplicationWindow(application=self, title="Hot and Cold", content=self.view, default_width=420, default_height=860); self.window.connect("close-request", lambda *_: (self.ear.listen(False), False)[1]); self.window.connect("notify::suspended", lambda w, _: self.listen(not w.is_suspended()))
+        self.ear = Ear(self.heard); self.listen(True); GLib.timeout_add(1000, self.fresh); GLib.timeout_add(40, self.tick); self.window.present()
+
+    def listen(self, yes): self.ear.listen(yes, self.listening)
+    def listening(self, problem): self.wake.set_visible(bool(problem)); self.about.set_label("Bluetooth is off, so nothing can be heard." if problem else "Pick it from what the phone hears. It has to be switched on, and not in use by another phone.")
+    def power(self): self.ear.power(lambda _: self.listen(True))
+    def heard(self, w, strength):
+        key, name, named = w; t = self.things.setdefault(key, Thing(key)); t.name, t.named = name, named; t.heard(strength)
+        if t is self.sought: self.follow()
+    def switch_all(self): self.all = not self.all; self.fresh()
+
+    def fresh(self):
+        """The list, loudest first in coarse steps, so that rows do not jump under a finger."""
+        if self.sought: self.follow(); return True
+        there = [t for t in self.things.values() if not t.lost()]; dull = [t for t in there if not t.named]; there = sorted((t for t in there if t.named or self.all), key=lambda t: (not t.named, -int(t.near() * 4), t.name, t.key))
+        for t in there:
+            if t.key not in self.rows:
+                name, how = label("", wrap=False, align=0), label("", "dim", wrap=False, align=1); name.set_ellipsize(Pango.EllipsizeMode.END); name.set_hexpand(True); b = Gtk.Button(child=box(name, how, across=True)); b.add_css_class("line"); b.connect("clicked", lambda _, t=t: self.seek(t)); self.rows[t.key] = (b, name, how)
+            _, name, how = self.rows[t.key]; name.set_label(t.name); how.set_label(word(t.near()))
+        want = [self.rows[t.key][0] for t in there]; now = []; c = self.list.get_first_child()
+        while c: now.append(c); c = c.get_next_sibling()
+        if now != want:
+            for c in now: self.list.remove(c)
+            for c in want: self.list.append(c)
+        self.more.set_visible(bool(dull)); self.more.set_label("Hide things without a name" if self.all else f"{len(dull)} without a name"); return True
+
+    def seek(self, t): self.sought, self.shown = t, 0.; self.title.set_label(t.name); self.follow(); self.view.push(self.seek_page)
+    def follow(self):
+        t = self.sought
+        if t.lost(): self.word.set_label("Lost"); self.tip.set_label(f"Silent for {time.monotonic() - t.at:.0f} seconds. Go back to where it was warmer.")
+        else: self.word.set_label(word(t.near())); self.tip.set_label("Look around you" if t.near() >= .86 else {1: "Getting warmer", -1: "Getting colder", 0: "Take a few steps and wait a moment"}[t.trend()])
+        self.trail.queue_draw()
+    def tick(self):
+        if self.sought:
+            goal = 0. if self.sought.lost() else self.sought.near(); d = goal - self.shown
+            if abs(d) > .002: self.shown += d * .12; self.area.queue_draw()
+        return True
+
+    def draw(self, _, c, w, h):
+        """The start animation's triangle, as full as the thing is near."""
+        import cairo; r = min(w * .36, h / 2.35); tall = r * math.sqrt(3); top = (h - tall) / 2 - r * .04; x = self.shown
+        def three(k): m = top + tall / 3; c.new_path(); [c.line_to(w / 2 + a * k, m + (b - m) * k) for a, b in ((-r, top), (r, top), (0, top + tall))]; c.close_path()
+        three(1); c.set_source_rgb(*rgb("#19191c")); c.fill_preserve(); c.save(); c.clip(); c.set_source_rgb(*heat(x)); c.rectangle(0, top + tall * (1 - x), w, tall); c.fill(); c.restore()
+        three(1.16); c.set_source_rgb(*heat(x)); c.set_line_width(3); c.set_line_join(cairo.LINE_JOIN_MITER); c.stroke()
+    def draw_trail(self, _, c, w, h):
+        """The last 40 seconds."""
+        c.set_source_rgba(*rgb(WHITE), .12); c.set_line_width(1); c.move_to(0, h - .5); c.line_to(w, h - .5); c.stroke(); t = self.sought
+        if not t: return
+        now, last = time.monotonic(), None; c.set_line_width(3); c.set_line_cap(1)
+        for at, v in t.past:
+            spot = (w - 3 - (now - at) / 40 * (w - 6), h - 5 - near(v) * (h - 12))
+            if last and spot[0] > 0: c.set_source_rgb(*heat(near(v))); c.move_to(*last); c.line_to(*spot); c.stroke()
+            last = spot
+
+
+if __name__ == "__main__": App().run(sys.argv[:1])

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Unseen
+Comment=Magnetism, Wi-Fi, light and Bluetooth around the phone as a landscape
+Exec=/usr/local/bin/unseen
+Icon=local.a9.Unseen
+Categories=Utility;
+Keywords=map;invisible;magnet;wifi;bluetooth;signal;
+StartupWMClass=local.a9.Unseen

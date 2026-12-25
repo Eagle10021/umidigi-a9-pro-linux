@@ -1,0 +1,233 @@
+#!/usr/bin/python3
+"""USB Shapes: what the phone is for a computer on the cable: a phone, a keyboard with trackpad, a USB stick, or MIDI pads."""
+import errno, glob, json, math, os, pathlib, queue, shutil, subprocess, sys, threading, time
+sys.path.insert(0, "/usr/local/lib/a9")
+from endfield import *
+
+STATE = pathlib.Path(os.environ.get("USB_STATE", "/run/phone-usb/state.json")); DISKS = pathlib.Path.home() / "Disks"
+NAMES = {"keys": "Keyboard", "stick": "USB stick", "midi": "Pads"}
+order = lambda *w: json.loads(subprocess.run(["/usr/local/sbin/phone-usb", *w], capture_output=True, text=True, timeout=30).stdout)
+size = lambda n: f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+# where the letters are on an American keyboard, which is what computers expect from a new one: (key, with shift)
+KEYS = {**{c: (4 + i, 0) for i, c in enumerate("abcdefghijklmnopqrstuvwxyz")}, **{c: (4 + i, 1) for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ")},
+        **{c: (30 + i, 0) for i, c in enumerate("1234567890")}, **{c: (30 + i, 1) for i, c in enumerate("!@#$%^&*()")}, " ": (44, 0), "\n": (40, 0), "\t": (43, 0)}
+for i, (a, b) in zip((45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56), ("-_", "=+", "[{", "]}", "\\|", ";:", "'\"", "`~", ",<", ".>", "/?")): KEYS[a], KEYS[b] = (i, 0), (i, 1)
+KEYS |= {"\u2019": KEYS["'"], "\u2018": KEYS["'"], "\u201c": KEYS['"'], "\u201d": KEYS['"'], "\u2013": KEYS["-"]}         # what phone keyboards write instead
+ENTER, ESC, BACK, TAB, DELETE, RIGHT, LEFT, DOWN, UP = 40, 41, 42, 43, 76, 79, 80, 81, 82
+CTRL, SHIFT, ALT, SUPER = 1, 2, 4, 8
+
+
+class Hands(threading.Thread):
+    """Sends keys and movements one after another. A computer that does not listen never holds up the app."""
+    def __init__(self, keyboard, pointer):
+        super().__init__(daemon=True); self.jobs, self.alive = queue.Queue(), True
+        self.board, self.mouse = (os.open(p, os.O_RDWR | os.O_NONBLOCK) for p in (keyboard, pointer)); self.start()
+
+    def send(self, fd, data):
+        end = time.monotonic() + .3
+        while self.alive:
+            try: os.write(fd, data); return
+            except OSError as e:
+                if e.errno != errno.EAGAIN or time.monotonic() > end: return
+                time.sleep(.002)
+
+    def run(self):
+        while job := self.jobs.get():
+            if job[0] == "move":
+                x, y = job[1:]                                  # movements that waited are sent as one
+                while self.jobs.queue and self.jobs.queue[0] and self.jobs.queue[0][0] == "move" and self.jobs.queue[0][3] == job[3]: _, a, b, _ = self.jobs.get(); x += a; y += b
+                fit = lambda v: max(-2047, min(2047, round(v))); self.send(self.mouse, bytes([1, job[3]]) + fit(x).to_bytes(2, "little", signed=True) + fit(y).to_bytes(2, "little", signed=True) + b"\0\0")
+            elif job[0] == "wheel": self.send(self.mouse, bytes([1, 0, 0, 0, 0, 0, job[1] & 255, job[2] & 255]))
+            elif job[0] == "key": self.send(self.board, bytes([job[1], 0, job[2], 0, 0, 0, 0, 0])); self.send(self.board, bytes(8))
+            elif job[0] == "music": self.send(self.mouse, b"\2" + job[1].to_bytes(2, "little")); self.send(self.mouse, bytes(3))
+        for fd, n in ((self.board, 8), (self.mouse, 8)): self.send(fd, bytes(8) if fd == self.board else b"\1" + bytes(7)); os.close(fd)
+
+    def key(self, code, held=0): self.jobs.put(("key", held, code))
+    def music(self, code): self.jobs.put(("music", code))
+    def move(self, x, y, buttons=0): self.jobs.put(("move", x, y, buttons))
+    def wheel(self, down, side=0): self.jobs.put(("wheel", down, side))
+    def click(self, button): self.move(0, 0, button); self.move(0, 0, 0)
+    def end(self): self.jobs.put(None)
+
+
+class Trackpad(Fingers):
+    """One finger moves, a tap clicks, two fingers scroll, a tap with two is the right button, a tap and then holding drags."""
+    def __init__(self, hands):
+        super().__init__(self.down, self.move, self.up, vexpand=True, content_height=180); self.hands, self.on, self.tapped, self.drag = hands, {}, 0, False; self.set_draw_func(self.draw); self.most = 0; self.rest = [0, 0]
+
+    def down(self, f, x, y):
+        now = time.monotonic()
+        if not self.on: self.since, self.went, self.most, self.rest = now, 0, 0, [0, 0]; self.drag = now - self.tapped < .25; self.drag and self.hands() and self.hands().move(0, 0, 1)
+        self.on[f] = (x, y, now); self.most = max(self.most, len(self.on)); self.queue_draw()
+
+    def move(self, f, x, y):
+        if f not in self.on: return
+        ox, oy, then = self.on[f]; now = time.monotonic(); dx, dy = x - ox, y - oy; self.on[f] = (x, y, now); far = math.hypot(dx, dy); self.went += far; h = self.hands()
+        if h and (self.went > 6 or self.most > 1):
+            if self.most == 1: k = 1.4 + min(3.2, far / max(.004, now - then) / 450); h.move(dx * k, dy * k, 1 if self.drag else 0)
+            elif f == next(iter(self.on)):
+                self.rest[0] += dy / 14; self.rest[1] -= dx / 14; a, b = int(self.rest[0]), int(self.rest[1])
+                if a or b: self.rest[0] -= a; self.rest[1] -= b; h.wheel(max(-127, min(127, a)), max(-127, min(127, b)))
+        self.queue_draw()
+
+    def up(self, f, lost):
+        self.on.pop(f, None); self.queue_draw(); h = self.hands()
+        if self.on or not h: return
+        short = time.monotonic() - self.since < .25 and self.went < 10 and not lost
+        if self.drag: h.move(0, 0, 0); short and h.click(1)
+        elif short: h.click({1: 1, 2: 2}.get(self.most, 4)); self.tapped = time.monotonic() if self.most == 1 else 0
+
+    def draw(self, _, cr, w, h):
+        n = 22; cr.move_to(0, 0); cr.line_to(w - n, 0); cr.line_to(w, n); cr.line_to(w, h); cr.line_to(n, h); cr.line_to(0, h - n); cr.close_path(); cr.set_source_rgb(*rgb("#19191c")); cr.fill_preserve(); cr.clip()
+        cr.set_source_rgba(*rgb(WHITE), .13)
+        for x in range(18, int(w), 24):
+            for y in range(18, int(h), 24): cr.rectangle(x, y, 1.5, 1.5)
+        cr.fill()
+        for x, y, _ in self.on.values(): cr.set_source_rgba(*rgb(YELLOW), .95); cr.set_line_width(2); cr.arc(x, y, 30, 0, 7); cr.stroke()
+
+
+class Pads(Fingers):
+    """Sixteen pads, played with any number of fingers; the lower on the pad, the louder."""
+    def __init__(self, play): super().__init__(self.down, self.move, self.up, vexpand=True, content_height=340); self.play, self.on = play, {}; self.set_draw_func(self.draw)
+    def at(self, x, y):
+        w, h = self.get_width() / 4, self.get_height() / 4; a, b = int(x // w), int(y // h)
+        return (a, b, (y - b * h) / h) if 0 <= a < 4 and 0 <= b < 4 else None
+    def down(self, f, x, y):
+        if p := self.at(x, y): n = 36 + (3 - p[1]) * 4 + p[0]; self.on[f] = n; self.play(0x90, n, int(45 + 82 * p[2])); self.queue_draw()
+    def move(self, f, x, y): pass
+    def up(self, f, lost):
+        if f in self.on: self.play(0x80, self.on.pop(f), 0); self.queue_draw()
+    def draw(self, _, cr, w, h):
+        g, n = 8, 14; a, b = (w - 3 * g) / 4, (h - 3 * g) / 4
+        for i in range(16):
+            x, y, note = (i % 4) * (a + g), (3 - i // 4) * (b + g), 36 + i; cr.move_to(x, y); cr.line_to(x + a - n, y); cr.line_to(x + a, y + n); cr.line_to(x + a, y + b); cr.line_to(x + n, y + b); cr.line_to(x, y + b - n); cr.close_path()
+            cr.set_source_rgb(*rgb(YELLOW if note in self.on.values() else PLATE)); cr.fill()
+
+
+class App(Adw.Application):
+    def __init__(self): super().__init__(application_id="local.a9.UsbShapes"); self.window = self.hands = self.midi = None; self.shape, self.busy, self.ends = {}, False, False
+
+    def do_activate(self):
+        if self.window: return self.window.present()
+        dress(); self.big = label("Phone", "huge", align=0); self.line = label("", "dim", align=0); self.line.set_size_request(-1, 44); self.line.set_yalign(0)
+        self.back = button("Be a phone again", lambda: self.become("off"), "main"); self.rows = {}
+        for kind, name, text in (("keys", "Keyboard and trackpad", "Also works before a computer has started"), ("stick", "USB stick", "Install a system from an image, or carry files"), ("midi", "MIDI pads", "Sixteen pads for music programs")):
+            b = Gtk.Button(child=box(label(name, "value", align=0), label(text, "dim", align=0), gap=2)); b.add_css_class("line"); b.connect("clicked", lambda _, k=kind: self.go(k)); self.rows[kind] = b
+        home = margins(box(box(self.big, self.line, gap=0, classes=("now",)), *self.rows.values(), self.back, gap=12), top=8)
+        self.nav = Adw.NavigationView(); self.nav.add(self.page("USB Shapes", Gtk.ScrolledWindow(child=home, hscrollbar_policy=Gtk.PolicyType.NEVER), "home"))
+        self.nav.add(self.page("Keyboard", self.keys_page(), "keys")); self.nav.add(self.page("USB stick", self.stick_page(), "stick")); self.nav.add(self.page("Pads", self.midi_page(), "midi"))
+        self.nav.connect("popped", self.left); self.window = Adw.ApplicationWindow(application=self, title="USB Shapes", content=self.nav, default_width=420, default_height=860); self.window.connect("close-request", self.closed)
+        self.look(); GLib.timeout_add(700, self.look); self.window.present()
+
+    def page(self, title, child, tag):
+        v = Adw.ToolbarView(content=child); v.add_top_bar(Adw.HeaderBar(title_widget=label(title, "value"))); return Adw.NavigationPage(child=v, title=title, tag=tag)
+
+    # what the phone is now
+    def look(self):
+        try: d = json.loads(STATE.read_text())
+        except (OSError, ValueError): d = {"error": "The USB service is not running. Restart the phone to bring it back."}
+        self.shape = d.get("shape") or {}; self.told(d.get("error")); return True
+
+    def told(self, error=None):
+        kind, on = self.shape.get("kind"), self.shape.get("connected"); self.big.set_label(NAMES.get(kind, "Phone")); self.back.set_visible(bool(kind))
+        waits = "Connected" if on else "Plug the cable into the computer"
+        self.line.set_label("Changing" if self.busy else error or (f"{waits}. {pathlib.Path(self.shape['file']).name}" if kind == "stick" else waits if kind else "What should a computer on the cable see?"))
+        for k, b in self.rows.items(): (b.add_css_class if k == kind else b.remove_css_class)("here")
+        for l in (self.keys_line, self.midi_line): l.set_label("Changing" if self.busy else error or waits); l.set_visible(self.busy or not on)
+        if kind == "keys" and not self.hands and not self.busy:
+            try: self.hands = Hands(self.shape["keyboard"], self.shape["pointer"])
+            except OSError as e: print(e, flush=True)
+        if kind != "keys" and self.hands: self.hands.end(); self.hands = None
+        if kind != "midi" and self.midi is not None: os.close(self.midi); self.midi = None
+        self.images()
+
+    def go(self, kind): self.nav.push_by_tag(kind); kind != "stick" and self.shape.get("kind") != kind and self.become(kind)
+
+    def become(self, kind, *more):
+        if self.busy: return
+        self.busy = True; self.told()
+        def done(d): self.busy = False; bad = isinstance(d, Exception); self.shape = {} if bad else d.get("shape") or {}; self.told(str(d) if bad else d.get("error")); self.ends and self.quit()
+        later(lambda: order("shape", kind, *more), done)
+
+    def left(self, _, page): page.get_tag() in ("keys", "midi") and self.shape.get("kind") == page.get_tag() and self.become("off")
+    def closed(self, *_):
+        """A stick stays a stick without the window. A keyboard nobody can type on ends."""
+        if self.shape.get("kind") not in ("keys", "midi"): return False
+        self.ends = True; self.window.set_visible(False); self.become("off"); return True
+
+    # keyboard and trackpad
+    def keys_page(self):
+        self.held, self.typed = {}, ""; self.keys_line = label("", "dim", align=0)
+        press = lambda code: lambda: self.key(code); k = lambda t, code: button(t, press(code), "soft", "small")
+        def hold(name, bit): b = Gtk.ToggleButton(label=name); [b.add_css_class(c) for c in ("soft", "small")]; self.held[bit] = b; return b
+        row = lambda *w: box(*w, across=True, even=True, gap=6)
+        keys = box(row(k("Esc", ESC), k("Tab", TAB), k("Del", DELETE), k("⌫", BACK), k("Enter", ENTER)), row(hold("Ctrl", CTRL), hold("Shift", SHIFT), hold("Alt", ALT), hold("Super", SUPER)), row(k("←", LEFT), k("↑", UP), k("↓", DOWN), k("→", RIGHT)), gap=6)
+        f = box(*[row(*[k(f"F{n}", 57 + n) for n in range(a, a + 4)]) for a in (1, 5, 9)], gap=6)
+        m = lambda icon, tip, code: picture_button(icon, tip, lambda: self.hands and self.hands.music(code), "soft", "small")
+        music = box(row(m("media-skip-backward-symbolic", "Song before", 0xb6), m("media-playback-start-symbolic", "Play or pause", 0xcd), m("media-skip-forward-symbolic", "Next song", 0xb5)),
+                    row(m("audio-volume-muted-symbolic", "Sound off or on", 0xe2), m("audio-volume-low-symbolic", "Quieter", 0xea), m("audio-volume-high-symbolic", "Louder", 0xe9)), gap=6)
+        self.stack = Gtk.Stack(vhomogeneous=True, transition_type=Gtk.StackTransitionType.CROSSFADE); tabs, first = box(across=True, even=True, gap=6), None
+        for tag, name, w in (("keys", "Keys", keys), ("f", "F keys", f), ("music", "Music", music)):
+            self.stack.add_named(w, tag); t = Gtk.ToggleButton(label=name, group=first, active=first is None); first = first or t; [t.add_css_class(c) for c in ("soft", "small")]
+            t.connect("toggled", lambda b, tag=tag: b.get_active() and self.stack.set_visible_child_name(tag)); tabs.append(t)
+        self.entry = Gtk.Entry(placeholder_text="Type here", input_purpose=Gtk.InputPurpose.TERMINAL); self.entry.connect("changed", self.wrote); self.entry.connect("activate", self.entered)
+        return margins(box(self.keys_line, Trackpad(lambda: self.hands), self.entry, tabs, self.stack, gap=10), 14)
+
+    def key(self, code, shift=0):
+        """Ctrl, Shift, Alt and Super wait for the next key and are let go after it."""
+        held = shift * SHIFT + sum(bit for bit, b in self.held.items() if b.get_active() and not (shift and bit == SHIFT))
+        if self.hands: self.hands.key(code, held)
+        for b in self.held.values(): b.set_active(False)
+
+    def wrote(self, e):
+        """Sends what changed: letters taken away as backspaces, then the new ones."""
+        new, old = e.get_text(), self.typed; same = len(os.path.commonprefix([new, old])); self.typed = new
+        for _ in old[same:]: self.key(BACK)
+        for c in new[same:]:
+            if c in KEYS: self.key(*KEYS[c])
+    def entered(self, e): self.key(ENTER); self.typed = ""; e.set_text("")
+
+    # stick
+    def stick_page(self):
+        self.list, self.seen = box(gap=8), None; self.may = Gtk.Switch(valign=Gtk.Align.CENTER); words = label("The computer may change it", align=0); words.set_hexpand(True)
+        self.none = label(f"Put .iso or .img files into Disks or Downloads. Images of Linux systems start a computer; Windows ones usually need a tool to prepare them.", "dim", align=0)
+        page = margins(box(self.list, self.none, box(words, self.may, across=True), button("Make an empty stick", self.make, "soft"), gap=14), top=8)
+        return Gtk.ScrolledWindow(child=page, hscrollbar_policy=Gtk.PolicyType.NEVER)
+
+    def images(self):
+        found = sorted({p for d in (DISKS, pathlib.Path.home() / "Downloads") for e in ("iso", "img", "ISO") for p in glob.glob(f"{d}/*.{e}")}, key=lambda p: pathlib.Path(p).name.lower()); now = self.shape.get("file") if self.shape.get("kind") == "stick" else None
+        if (found, now) == self.seen: return
+        self.seen = (found, now); self.none.set_visible(not found)
+        while w := self.list.get_first_child(): self.list.remove(w)
+        for p in found:
+            name = label(pathlib.Path(p).stem, "value", align=0); text = label(size(os.path.getsize(p)) + (", in use. Tap to take it away" if p == now else ""), "dim", align=0)
+            b = Gtk.Button(child=box(name, text, gap=2)); b.add_css_class("line"); p == now and b.add_css_class("here")
+            b.connect("clicked", lambda _, p=p: self.become("off") if p == self.shape.get("file") else (self.become("stick", p, *(["writable"] if self.may.get_active() else [])), self.nav.pop_to_tag("home"))); self.list.append(b)
+
+    def make(self):
+        d = Adw.AlertDialog(heading="Empty stick", body="It takes up room on the phone only as it fills. The computer may write to it.")
+        for r, t in (("cancel", "Cancel"), ("2", "2 GB"), ("8", "8 GB"), ("16", "16 GB")): d.add_response(r, t)
+        def picked(_, r):
+            if r == "cancel": return
+            def work():
+                DISKS.mkdir(exist_ok=True); n = 1
+                if shutil.disk_usage(DISKS).free < 1e9: raise RuntimeError("Less than 1 GB is free")
+                while (f := DISKS / f"Stick {r} GB{f' {n}' if n > 1 else ''}.img").exists(): n += 1
+                with open(f, "wb") as o: o.truncate(int(r) * 10**9 // 512 * 512)
+                sh("/usr/sbin/mkfs.vfat", "-F", "32", "-n", "STICK", str(f), wait=60)
+            later(work, lambda e: self.none.set_label(str(e)) or self.none.set_visible(True) if isinstance(e, Exception) else (self.may.set_active(True), self.images()))
+        d.connect("response", picked); d.present(self.window)
+
+    # pads
+    def midi_page(self): self.midi_line = label("", "dim", align=0); return margins(box(self.midi_line, Pads(self.play), gap=10), 14)
+    def play(self, *message):
+        if self.shape.get("kind") != "midi": return
+        try:
+            if self.midi is None:
+                card = next(p for p in glob.glob("/proc/asound/card*") if os.path.exists(p + "/midi0") and "f_midi" in pathlib.Path(p + "/midi0").read_text()); self.midi = os.open(f"/dev/snd/midiC{card[17:]}D0", os.O_WRONLY | os.O_NONBLOCK)
+            os.write(self.midi, bytes(message))
+        except (OSError, StopIteration) as e: print("midi:", repr(e), flush=True)
+
+
+App().run(sys.argv[:1])

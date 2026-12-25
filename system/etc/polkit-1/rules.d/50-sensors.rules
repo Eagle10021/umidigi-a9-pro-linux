@@ -1,0 +1,4 @@
+// The phone has one user, who may read the sensors
+polkit.addRule(function(action, subject) {
+    if (action.id == "net.hadess.SensorProxy.claim-sensor" && subject.user == "@USER@") return polkit.Result.YES;
+});

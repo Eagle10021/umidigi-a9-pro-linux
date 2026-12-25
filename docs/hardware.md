@@ -11,11 +11,12 @@ MediaTek MT6771 (Helio P60), which is close enough to the MT8183 that much of ma
 | Light and proximity | STK333x at 0x47 | stk3310, changed |
 | Motion, compass | DA280 at 0x26, MMC5603 at 0x30 | da280, mmc5633 |
 | Thermometer | FM78100 at 0x44 | `thermometer`, talks to it directly |
-| Wi-Fi, Bluetooth, FM | MT6631 | MediaTek's drivers, moved to 7.3 |
+| Wi-Fi, Bluetooth, FM, GPS | MT6631 | MediaTek's drivers, moved to 7.3; `a9_gps`, with a part that [stays closed](gps.md) |
 | Front camera | Sony IMX576 on i2c 4 at 0x10, 24 MP read out as 6 | `imx576`, written for this phone; receiver and memory writer from cosmo-linux618 |
 | Small camera, back | GalaxyCore GC2375 on i2c 4 at 0x17, 2 MP | `gc2375` from linux-perpetua, with two more supplies |
 | Fingerprint sensor | Sunwave 8273, on plain pins | `finger/reader.py`, talks to it directly |
-| Storage | UFS | ufs-mediatek, changed |
+| Main camera, back | Sony IMX616 on i2c 2 at 0x1a | `imx616`, has never given a picture here |
+| Storage | UFS 2.1, 64 GB, Micron | ufs-mediatek, changed |
 
 ## Things that cost time
 
@@ -52,7 +53,7 @@ Android read it inside the phone's secure part. Here an ordinary service with ro
 
 ## The cameras
 
-Android keeps what it knows about them in the partition `teksunhw` and in its kernel. A sensor of the Sony IMX586 family, 16 MP and two small ones are on the back. The front camera and the first small one have drivers here.
+Android keeps what it knows about them in the partition `teksunhw` and in its kernel. A Sony IMX616 with 32 MP, one with 16 MP and two small ones are on the back. The front camera and the first small one have drivers here.
 
 | Camera | Reset | Power down | Analogue supply | Digital supply | Clock |
 |---|---|---|---|---|---|
@@ -66,9 +67,17 @@ The numbers are GPIOs. GPIO 178 (low: front) and GPIO 175 (low: ultrawide) choos
 
 **The first small camera** is a GC2375 and hangs on the same i2c bus, clock and data lines as the front one. `camera-setup front` or `camera-setup small` chooses between them, and the receiver sets GPIO 178. Its register table comes from Android's kernel and is loaded from `/lib/firmware/a9/gc2375.bin`.
 
+**The main camera** has a driver, `imx616`, with the values Android writes to it. It is broken on the tested phone, which has been opened, so the driver has never shown a picture. If yours is whole, this is the place to start; `camera-setup` does not know it yet.
+
 **The second small camera** never answered on the tested phone. Every address on its bus was tried with every order of supplies, reset and power down that Android's record allows, with and without the digital supply. The phone has been opened and two other cameras are broken, so it may work on yours. `teksunhw` names gc2385, ov02b and bf2253 for that place.
 
 The chip's own picture processor is not used. `apps/camera.c` gets the raw picture and does colour, brightness and noise on the graphics chip. A sensor has power only while the app is in front.
+
+## Switching off
+
+- **The power chip starts the phone again** when a cable is in. Android uses that for its charging screen. The bootloader then writes 8 into `/proc/device-tree/chosen/atag,boot`. `off-charge` goes by that number and by a mark left at the last shutdown, and otherwise lets the phone start as usual.
+- **The backlight stayed on** after a shutdown, because nothing told the power chip to cut its supply. `a9-poweroff` does.
+- **Keeping the lamp dark** while charging works only through `bl_power`. Blanking the framebuffer lights it again.
 
 ## Write protection
 
@@ -86,6 +95,7 @@ The kernel refuses to write anywhere on the internal storage except `boot`, `rec
 - One start out of about fifteen froze after ten seconds. The likely cause is powering down idle cores while Wi-Fi and USB were still being set up; `deep-idle` now waits 45 seconds. That has not been proven.
 - One display frame stays black when Denial takes over from the start animation.
 - Wi-Fi at 5 GHz lost packets in 29 of 101 checks, at 2.4 GHz in none of 78, with the same access point. The driver ignores NetworkManager's `band` setting; pinning the 2.4 GHz radio works: `nmcli connection modify NAME 802-11-wireless.bssid ADDRESS`.
+- Rescue start has been tried in an emulator in eleven situations. On the phone only the ordinary start has.
 - The thermometer reads a hand a few degrees too low.
 - Only one of the two microphones is loud enough.
 - The USB menu asks what a cable should do. Charging another phone needs a kernel change that is not in here yet.

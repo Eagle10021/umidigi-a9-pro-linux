@@ -1,0 +1,113 @@
+#!/usr/bin/python3
+"""Heat Painter: moves over a surface and paints how warm it is. The small camera on the back follows the movement, the thermometer beside it measures one spot."""
+import os, pathlib, subprocess, sys, threading, time
+sys.path[:0] = ["/usr/local/lib/a9", "/usr/local/lib/a9/heat"]
+import numpy as np
+from endfield import *
+from gi.repository import Graphene, Gsk
+from tracker import COLS, HALF, ROWS, SIZE, TABLE, Maps, Tracker, paint, span
+EYE = ["/usr/local/lib/a9/heat/heat-eye"]; HEAT = ["sudo", "-n", "/usr/local/bin/thermometer", "--fast"]; BACK = ["/usr/local/sbin/camera-setup", "front"]
+# The thermometer sits beside the camera; where its spot lies in the picture depends a little on the distance
+SPOT = np.array([float(v) for v in os.environ.get("HEAT_SPOT", "0,0").split(",")]); FILES = pathlib.Path.home() / "Pictures/Heat"
+CSS = ".degrees { font-size: 72px; font-weight: 800; letter-spacing: -3px; font-feature-settings: 'tnum'; } .ends { font-feature-settings: 'tnum'; font-weight: 600; }"
+
+
+class Work(threading.Thread):
+    """Follows the camera and paints; the window only shows the result."""
+    def __init__(self, tell):
+        super().__init__(daemon=True); self.tell = lambda *a: GLib.idle_add(lambda: (tell(*a), False)[1]); self.track, self.maps = Tracker(), Maps(); self.on, self.wipe, self.hold, self.degrees, self.when, self.programs, self.lock = True, False, False, None, 0, [], threading.Lock()
+
+    def begin(self, what): p = subprocess.Popen(what, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL); self.programs.append(p); return p
+    def end(self):
+        self.on = False
+        for p in self.programs: p.stdout.close(); p.poll() is None and p.args[0] != "sudo" and p.terminate()        # the thermometer ends by itself when nobody reads it
+        for p in self.programs:
+            try: p.wait(3)
+            except subprocess.TimeoutExpired: pass
+        subprocess.run(BACK, capture_output=True)
+
+    def measure(self):
+        p = self.begin(HEAT)
+        try:
+            for line in p.stdout:
+                v = float(line.split()[0])
+                with self.lock:
+                    self.degrees, self.when = v, time.monotonic()
+                    if not self.hold and self.known: self.maps.warm(v, self.track.at + SPOT)
+        except (OSError, ValueError): pass
+        if self.on: self.tell("problem", "The thermometer does not answer. Close other apps that measure and open this one again.")
+
+    known = False
+    def run(self):
+        threading.Thread(target=self.measure, daemon=True).start(); eye = self.begin(EYE); n, full, shown = 0, ROWS * COLS, 0
+        try:
+            while self.on and len(data := eye.stdout.read(full)) == full:
+                p = np.frombuffer(data, "u1").reshape(ROWS, COLS); n += 1
+                if n < 8: continue                                                                  # the brightness settles first
+                with self.lock:
+                    if self.wipe: self.track.clear(); self.maps.clear(); self.wipe = False
+                    dark = p.mean() < 24; self.known = not dark and self.track.look(p)
+                    if self.known and not self.hold: self.maps.look(p, self.track.at)
+                    if time.monotonic() - shown > .06: shown = time.monotonic(); self.tell("picture", (paint(self.maps), self.track.at.copy(), self.degrees, span(self.maps), "dark" if dark else "" if self.known else "lost", self.maps.box))
+        except (OSError, ValueError): pass
+        if self.on: self.tell("problem", "The camera does not answer. Close the Camera app and open this one again.")
+
+
+class View(Gtk.Widget):
+    """The maps, moved so that the measured spot stays in sight, and closer or farther so that everything painted fits."""
+    def __init__(self): super().__init__(hexpand=True, vexpand=True, overflow=Gtk.Overflow.HIDDEN); self.picture, self.at, self.lost, self.near, self.mid = None, np.zeros(2), "", 3.2, None
+    def show(self, rgb8, at, lost, box):
+        self.picture = Gdk.MemoryTexture.new(SIZE, SIZE, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(rgb8.tobytes()), SIZE * 3); self.at, self.lost = (at + SPOT) / HALF + SIZE / 2, lost
+        l, t, r, d = box or (SIZE // 2 - 30, SIZE // 2 - 40, SIZE // 2 + 30, SIZE // 2 + 40); w, h = max(1, self.get_width()), max(1, self.get_height()); goal = min(3.2, max(.6, min(w / (r - l + 16), h / (d - t + 16)))); mid = np.array([(l + r) / 2, (t + d) / 2])
+        if self.mid is None: self.mid, self.near = mid, goal
+        self.near += (goal - self.near) * .12; self.mid = self.mid + (mid - self.mid) * .12; self.queue_draw()
+    def do_snapshot(self, snap):
+        w, h = self.get_width(), self.get_height(); snap.append_color(shade("#111113"), Graphene.Rect().init(0, 0, w, h))
+        if not self.picture: return
+        k = self.near; x0, y0 = w / 2 - self.mid[0] * k, h / 2 - self.mid[1] * k; snap.append_scaled_texture(self.picture, Gsk.ScalingFilter.LINEAR, Graphene.Rect().init(x0, y0, SIZE * k, SIZE * k))
+        x, y = x0 + self.at[0] * k, y0 + self.at[1] * k; c = shade("#8C8C88" if self.lost else YELLOW); path = Gsk.PathBuilder.new(); path.add_circle(Graphene.Point().init(x, y), 15); snap.append_stroke(path.to_path(), Gsk.Stroke.new(2.5), c)
+        for a, b, e, f in ((x - 26, y - 1.2, 11, 2.4), (x + 15, y - 1.2, 11, 2.4), (x - 1.2, y - 26, 2.4, 11), (x - 1.2, y + 15, 2.4, 11)): snap.append_color(c, Graphene.Rect().init(a, b, e, f))
+
+
+class Scale(Gtk.DrawingArea):
+    def __init__(self): super().__init__(content_height=14, hexpand=True, valign=Gtk.Align.CENTER); self.here = None; self.set_draw_func(self.draw)
+    def draw(self, _, c, w, h):
+        for i in range(w): c.set_source_rgb(*(TABLE[int(i / w * 255)] / 255)); c.rectangle(i, 0, 1.2, h); c.fill()
+        if self.here is not None: x = max(2, min(w - 2, self.here * w)); c.set_source_rgb(*rgb(GROUND)); c.rectangle(x - 3.5, 0, 7, h); c.fill(); c.set_source_rgb(1, 1, 1); c.rectangle(x - 1.5, 0, 3, h); c.fill()
+
+
+class App(Adw.Application):
+    def __init__(self): super().__init__(application_id="local.a9.HeatPainter"); self.window = self.last = None
+    def do_activate(self):
+        if self.window: return self.window.present()
+        dress(CSS); self.number = label("- -", "degrees", wrap=False, align=0); self.line = label("Hold the phone a hand's width above something and move slowly", "dim", align=0); self.line.set_lines(2); self.line.set_size_request(-1, 40); self.line.set_yalign(0)
+        self.view = View(); self.low, self.high = label("", "ends", wrap=False), label("", "ends", wrap=False); self.scale = Scale(); self.legend = box(self.low, self.scale, self.high, across=True, gap=12); self.legend.set_opacity(0)
+        self.pause = Gtk.ToggleButton(label="Pause"); self.pause.add_css_class("soft"); self.pause.connect("toggled", lambda b: setattr(self.work, "hold", b.get_active()))
+        page = margins(box(box(self.number, self.line, gap=0, classes=("now",)), self.view, self.legend, box(button("Clear", self.clear, "soft"), self.pause, button("Save", self.save, "soft"), across=True, even=True, gap=10), gap=14))
+        over = Adw.ToolbarView(content=page); over.add_top_bar(Adw.HeaderBar(title_widget=label("Heat Painter", "value"))); self.toasts = Adw.ToastOverlay(child=over)
+        self.window = Adw.ApplicationWindow(application=self, title="Heat Painter", content=self.toasts, default_width=420, default_height=860); self.window.connect("close-request", self.closed)
+        self.work = Work(self.told); self.work.start(); self.window.present()
+
+    def told(self, what, value):
+        if what == "problem": self.line.set_label(value); return
+        picture, at, degrees, ends, lost, area = self.last = value; self.view.show(picture, at, lost, area)
+        if degrees is not None: self.number.set_label(f"{degrees:.1f}\u00b0")
+        self.line.set_label({"dark": "Too dark or too close for the camera. Lift it a little", "lost": "Lost the place. Go back to a painted spot, or clear", "": "Paused" if self.work.hold else "Move slowly, a hand's width above the surface"}[lost])
+        self.legend.set_opacity(1 if ends else 0)
+        if ends: self.low.set_label(f"{ends[0]:.1f}\u00b0"); self.high.set_label(f"{ends[1]:.1f}\u00b0"); self.scale.here = None if degrees is None else (degrees - ends[0]) / (ends[1] - ends[0]); self.scale.queue_draw()
+
+    def clear(self): self.work.wipe = True; self.view.mid = None
+    def save(self):
+        """The painted part as a picture, with its scale below."""
+        if not self.last or not self.last[3]: return self.toasts.add_toast(Adw.Toast(title="Nothing painted yet"))
+        import cairo; picture, _, _, ends, _, (l, t, r, d) = self.last; w, h = (r - l) * 4, (d - t) * 4; w = max(w, 480); s = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h + 70); c = cairo.Context(s); c.set_source_rgb(*rgb(GROUND)); c.paint()
+        part = np.zeros((d - t, r - l, 4), "u1"); part[..., 2], part[..., 1], part[..., 0] = (picture[t:d, l:r, i] for i in range(3)); own = cairo.ImageSurface.create_for_data(bytearray(part.tobytes()), cairo.FORMAT_RGB24, r - l, d - t, (r - l) * 4)
+        c.save(); c.translate((w - (r - l) * 4) / 2, 0); c.scale(4, 4); c.set_source_surface(own); c.paint(); c.restore(); c.select_font_face("Inter"); c.set_font_size(22)
+        for i in range(w - 200): c.set_source_rgb(*(TABLE[int(i / (w - 200) * 255)] / 255)); c.rectangle(100 + i, h + 26, 1.2, 18); c.fill()
+        c.set_source_rgb(*rgb(WHITE)); c.move_to(20, h + 43); c.show_text(f"{ends[0]:.1f}\u00b0"); c.move_to(w - 84, h + 43); c.show_text(f"{ends[1]:.1f}\u00b0")
+        FILES.mkdir(parents=True, exist_ok=True); s.write_to_png(str(FILES / time.strftime("Heat %Y-%m-%d %H.%M.%S.png"))); self.toasts.add_toast(Adw.Toast(title="Saved in Pictures, Heat"))
+
+    def closed(self, *_): self.window.set_visible(False); self.hold(); threading.Thread(target=lambda: (self.work.end(), GLib.idle_add(self.quit)), daemon=True).start(); return True
+
+
+App().run(sys.argv[:1])

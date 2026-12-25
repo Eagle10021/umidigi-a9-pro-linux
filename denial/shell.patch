@@ -323,18 +323,19 @@ index 9574b8e..9de4e8a 100644
          final dateStyle = TextStyle(
            color: semi,
 diff --git a/plugins/denial_desktop/lib/src/core/denial_shell.dart b/plugins/denial_desktop/lib/src/core/denial_shell.dart
-index 23585c4..1e69057 100644
+index 23585c4..cbefbd1 100644
 --- a/plugins/denial_desktop/lib/src/core/denial_shell.dart
 +++ b/plugins/denial_desktop/lib/src/core/denial_shell.dart
-@@ -17,6 +17,7 @@ import '../desktop/desktop_pet_holds.dart';
+@@ -17,6 +17,8 @@ import '../desktop/desktop_pet_holds.dart';
  import '../features/mobile/mobile_rotate_button.dart';
  import '../features/mobile/mobile_selection_overlay_layer.dart';
  import '../features/mobile/mobile_system_overlay_layer.dart';
 +import '../features/mobile/start_cover.dart';
++import '../features/mobile/charging_glance.dart';
  import '../state/phone_desk.dart';
  
  import 'package:denial_flutter_sdk/localization.dart';
-@@ -28,6 +29,7 @@ import 'package:denial_flutter_sdk/wallpaper.dart';
+@@ -28,6 +30,7 @@ import 'package:denial_flutter_sdk/wallpaper.dart';
  import '../widgets/fingerprint_mark.dart';
  import '../widgets/input_layout_publisher.dart';
  import '../widgets/mobile_screenshot_flash.dart';
@@ -342,7 +343,7 @@ index 23585c4..1e69057 100644
  import '../widgets/mobile_volume_hud.dart';
  import '../widgets/low_battery_notification_binding.dart';
  import '../widgets/network_sign_in_binding.dart';
-@@ -171,11 +173,7 @@ class DenialShell extends ConsumerWidget {
+@@ -171,11 +174,7 @@ class DenialShell extends ConsumerWidget {
        locked: locked,
        onLaidOut: ref.read(fingerprintSceneProvider.notifier).laidOut,
        child: StagecraftCursor(
@@ -355,7 +356,7 @@ index 23585c4..1e69057 100644
          layout: displayLayout,
          benchmarkSocket: ref.watch(
            startupEnvironmentProvider,
-@@ -326,44 +324,55 @@ class _ProfileScene extends StatelessWidget {
+@@ -326,44 +325,57 @@ class _ProfileScene extends StatelessWidget {
          child: Stack(
            fit: StackFit.expand,
            children: [
@@ -411,6 +412,8 @@ index 23585c4..1e69057 100644
 +                  // Over everything on the phone, like the lock screen it comes
 +                  // from.
 +                  const UnlockedAmbientDisplay(),
++                  // How full the battery is, when a charger is plugged in.
++                  const ChargingGlance(),
 +                  // The fingerprint sensor, for the lock screen, the ambient
 +                  // display and applications alike.
 +                  const FingerprintMark(),
@@ -489,16 +492,46 @@ index f561d78..3e9de6f 100644
    @override
    void dispose() {
      unawaited(_powerMenuRequests?.cancel());
+diff --git a/plugins/denial_desktop/lib/src/desktop/settings_application.dart b/plugins/denial_desktop/lib/src/desktop/settings_application.dart
+index 561a132..f77b927 100644
+--- a/plugins/denial_desktop/lib/src/desktop/settings_application.dart
++++ b/plugins/denial_desktop/lib/src/desktop/settings_application.dart
+@@ -100,3 +100,21 @@ void openDenialSettingsPage(WidgetRef ref, String page) {
+   }
+   launchDenialSettings(ref, page: page);
+ }
++
++/// The app that shows past notifications.
++const noticesApplication = 'local.a9.Notices';
++
++/// Opens the notification history from the shade, which closes.
++void openNotices(WidgetRef ref) {
++  final state = ref.read(referenceShellProvider);
++  if (state.lockLayerVisible) return;
++  final shell = ref.read(referenceShellProvider.notifier);
++  shell.closeQuickSettings();
++  for (final window in state.allOpenAppWindows) {
++    if (window.appId == noticesApplication) {
++      shell.focusWindow(window);
++      return;
++    }
++  }
++  ref.read(denialBridgeProvider).launchApplication(const ['/usr/local/bin/notices']);
++}
 diff --git a/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart b/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart
-index e53b0ad..5f028d3 100644
+index e53b0ad..a244bb4 100644
 --- a/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart
 +++ b/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart
-@@ -1,3 +1,4 @@
+@@ -1,4 +1,8 @@
 +import 'package:denial_desktop/src/widgets/screenshot_corner_layer.dart';
  import 'package:denial_flutter_sdk/actions.dart';
++import 'package:denial_flutter_sdk/state.dart'
++    show desktopNotificationsProvider;
++import '../../state/notification_log.dart';
  import 'package:denial_flutter_sdk/surfaces.dart';
  import 'package:denial_flutter_sdk/dashboard.dart';
-@@ -10,6 +11,7 @@ import 'package:denial_flutter_sdk/window_frames.dart';
+ import 'package:denial_flutter_sdk/status_bar.dart';
+@@ -10,6 +14,7 @@ import 'package:denial_flutter_sdk/window_frames.dart';
  import 'package:denial_flutter_sdk/window_rules.dart';
  
  import '../../core/denial_shell.dart';
@@ -506,7 +539,7 @@ index e53b0ad..5f028d3 100644
  
  import 'package:denial_flutter_sdk/shell.dart';
  import 'package:denial_flutter_sdk/environment.dart';
-@@ -31,6 +33,7 @@ import '../../widgets/phone_trigger_points_layer.dart';
+@@ -31,6 +36,7 @@ import '../../widgets/phone_trigger_points_layer.dart';
  import '../../widgets/system_level_hud.dart';
  import '../mobile/mobile_application_scene.dart';
  import '../mobile/mobile_frame_timing_overlay.dart';
@@ -514,15 +547,18 @@ index e53b0ad..5f028d3 100644
  import 'panel_composition.dart';
  
  /// The reference plugin's desktop/mobile assembly. Alternative ShellApplication
-@@ -84,6 +87,7 @@ class DenialShellApp extends StatelessWidget {
+@@ -84,6 +90,10 @@ class DenialShellApp extends StatelessWidget {
          desktopPetHoldsProvider.overrideWithValue(desktopPetHolds),
          desktopPetShadowsProvider.overrideWithValue(desktopPetShadows),
          pluginWindowFrameProvider.overrideWithValue(desktopWindowFrame),
 +        shellAccentProvider.overrideWith(tonedShellAccent),
++        desktopNotificationsProvider.overrideWith(
++          LoggedNotificationsController.new,
++        ),
        ],
        child: DenialShell(
          settingsPages: settingsPages,
-@@ -93,11 +97,13 @@ class DenialShellApp extends StatelessWidget {
+@@ -93,11 +103,13 @@ class DenialShellApp extends StatelessWidget {
            content: MobileApplicationScene(),
            chrome: MobileShellChrome(),
            overlays: <Widget>[
@@ -536,6 +572,411 @@ index e53b0ad..5f028d3 100644
              GlassBenchmarkLayer(),
            ],
          ),
+diff --git a/plugins/denial_desktop/lib/src/features/mobile/charging_glance.dart b/plugins/denial_desktop/lib/src/features/mobile/charging_glance.dart
+new file mode 100644
+index 0000000..4d4e179
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/features/mobile/charging_glance.dart
+@@ -0,0 +1,399 @@
++import 'dart:async' show StreamSubscription;
++import 'dart:io';
++import 'dart:math' as math;
++import 'dart:typed_data';
++import 'dart:ui' as ui;
++
++import 'package:denial_flutter_sdk/state.dart';
++import 'package:denial_flutter_sdk/tokens.dart';
++import 'package:flutter/scheduler.dart' show Ticker;
++import 'package:flutter/widgets.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import 'start_cover_painter.dart' show mapPicture;
++
++/// Whether a file of that name in Denial's settings folder turns something off.
++bool _switchedOff(String name) {
++  final config = Platform.environment['XDG_CONFIG_HOME'];
++  final base = config == null || config.isEmpty
++      ? '${Platform.environment['HOME']}/.config'
++      : config;
++  return File('$base/denial/$name').existsSync();
++}
++
++/// The cable itself. The battery's own words come seconds late, and a battery
++/// kept at its limit says "discharging" now and then with the cable in. The
++/// helper `tap-to-wake` hears of a plug at once and writes 1 or 0 here.
++class _Cable extends ChangeNotifier {
++  _Cable() {
++    _follow();
++  }
++
++  static const _folder = '/run/charger';
++  static final _word = File('$_folder/plugged');
++  StreamSubscription<FileSystemEvent>? _watch;
++  bool? plugged;
++
++  static bool? _read() {
++    try {
++      final word = _word.readAsStringSync().trim();
++      return word.isEmpty ? null : word == '1';
++    } on FileSystemException {
++      return null;
++    }
++  }
++
++  void _follow() {
++    plugged = _read();
++    final folder = Directory(_folder);
++    if (!folder.existsSync()) return;
++    _watch = folder.watch().listen((_) {
++      final now = _read();
++      if (now == null || now == plugged) return;
++      plugged = now;
++      notifyListeners();
++    }, onError: (_) {});
++  }
++
++  @override
++  void dispose() {
++    _watch?.cancel();
++    super.dispose();
++  }
++}
++
++/// Shows for two seconds how full the battery is when a charger is plugged
++/// in: the start animation's triangle fills up to there. Touches pass through.
++/// On a dark screen it waits until the screen is lit, which `tap-to-wake`
++/// does. The file `no-charging-animation` in Denial's settings folder turns
++/// it off.
++class ChargingGlance extends ConsumerStatefulWidget {
++  const ChargingGlance({super.key});
++
++  @override
++  ConsumerState<ChargingGlance> createState() => _ChargingGlanceState();
++}
++
++class _ChargingGlanceState extends ConsumerState<ChargingGlance>
++    with SingleTickerProviderStateMixin {
++  /// A plug with a bad contact comes and goes; it shows once.
++  static const _quiet = Duration(seconds: 30);
++
++  /// A plug longer ago than this is no news on a screen just lit.
++  static const _news = Duration(seconds: 6);
++
++  final _cable = _Cable();
++  final _clock = ValueNotifier<double>(0);
++
++  /// Since the plug, and since the first picture of it. Both run on while the
++  /// screen is off, so an old one never shows up later.
++  final _asked = Stopwatch();
++  final _since = Stopwatch();
++  late final Ticker _ticker = createTicker(_tick);
++  bool _shown = false;
++
++  @override
++  void initState() {
++    super.initState();
++    _cable.addListener(_plugChanged);
++  }
++
++  void _plugChanged() {
++    if (_cable.plugged == false) return _end();
++    if (_shown || _switchedOff('no-charging-animation')) return;
++    if (_asked.isRunning && _asked.elapsed < _quiet) return;
++    _asked
++      ..reset()
++      ..start();
++    _since
++      ..stop()
++      ..reset();
++    _clock.value = 0;
++    setState(() => _shown = true);
++    if (!_ticker.isActive) _ticker.start();
++  }
++
++  void _tick(Duration _) {
++    if (!_since.isRunning) {
++      if (_asked.elapsed > _news) return _end();
++      // The always-on display's single pictures are no start.
++      if (ref.read(denialBridgeProvider).ambientDisplayActive) return;
++      _since.start();
++    }
++    final seconds = _since.elapsedMicroseconds / 1e6;
++    if (seconds >= _GlancePainter.length) return _end();
++    _clock.value = seconds;
++  }
++
++  void _end() {
++    _ticker.stop();
++    if (mounted && _shown) setState(() => _shown = false);
++  }
++
++  @override
++  void dispose() {
++    _cable.dispose();
++    _ticker.dispose();
++    _clock.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final status = ref.watch(batteryProvider);
++    if (!_shown || status.capacity == null) return const SizedBox.shrink();
++    return IgnorePointer(
++      child: RepaintBoundary(
++        child: CustomPaint(
++          size: Size.infinite,
++          painter: _GlancePainter(
++            clock: _clock,
++            level: status.capacity! / 100,
++            words: status.charging ? 'Charging' : 'Plugged in',
++          ),
++        ),
++      ),
++    );
++  }
++}
++
++/// The same triangle, small and still, on the always-on display for as long
++/// as the cable is in. The file `no-charging-mark` turns it off.
++class ChargingMark extends ConsumerStatefulWidget {
++  const ChargingMark({super.key, required this.ambient, required this.redraw});
++
++  /// 1 while only the always-on picture shows.
++  final Animation<double> ambient;
++
++  /// Sends a new picture to a dark screen.
++  final VoidCallback redraw;
++
++  @override
++  ConsumerState<ChargingMark> createState() => _ChargingMarkState();
++}
++
++class _ChargingMarkState extends ConsumerState<ChargingMark> {
++  final _cable = _Cable();
++  late bool _off = _switchedOff('no-charging-mark');
++
++  @override
++  void initState() {
++    super.initState();
++    _cable.addListener(_changed);
++    widget.ambient.addStatusListener(_darker);
++  }
++
++  void _changed() {
++    setState(() {});
++    widget.redraw();
++  }
++
++  void _darker(AnimationStatus status) {
++    if (status != AnimationStatus.forward) return;
++    final off = _switchedOff('no-charging-mark');
++    if (off != _off) setState(() => _off = off);
++  }
++
++  @override
++  void dispose() {
++    widget.ambient.removeStatusListener(_darker);
++    _cable.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final level = ref.watch(batteryProvider.select((status) => status.capacity));
++    if (_off || _cable.plugged != true || level == null) {
++      return const SizedBox.shrink();
++    }
++    return IgnorePointer(
++      child: FadeTransition(
++        opacity: widget.ambient,
++        child: CustomPaint(
++          size: Size.infinite,
++          painter: _MarkPainter(level: level),
++        ),
++      ),
++    );
++  }
++}
++
++class _MarkPainter extends CustomPainter {
++  _MarkPainter({required this.level});
++
++  final int level;
++
++  /// The panel's lowest light, so these are nearly full colours.
++  static const _yellow = Color(0xFFD9CF00);
++  static const _ink = Color(0xFFB9B8B3);
++
++  @override
++  void paint(Canvas canvas, Size size) {
++    final r = size.width * .085;
++    final h = r * math.sqrt(3);
++    final cx = size.width / 2, top = size.height * .80;
++    canvas
++      ..save()
++      ..clipPath(
++        Path()..addPolygon([
++          Offset(cx - r, top),
++          Offset(cx + r, top),
++          Offset(cx, top + h),
++        ], true),
++      )
++      ..drawRect(
++        Rect.fromLTRB(cx - r, top + h * (1 - level / 100), cx + r, top + h),
++        Paint()..color = _yellow,
++      )
++      ..restore()
++      ..drawPath(
++        _GlancePainter._outer(cx, top, r, h),
++        Paint()
++          ..style = PaintingStyle.stroke
++          ..strokeWidth = 1.5
++          ..color = _yellow,
++      );
++    final number = TextPainter(
++      textDirection: TextDirection.ltr,
++      text: TextSpan(
++        text: '$level %',
++        style: ShellText.cardTitle.copyWith(
++          color: _ink,
++          fontSize: 18,
++          fontWeight: FontWeight.w400,
++          height: 1,
++          fontFeatures: const [FontFeature.tabularFigures()],
++        ),
++      ),
++    )..layout();
++    number
++      ..paint(canvas, Offset(cx - number.width / 2, top + h + 18))
++      ..dispose();
++  }
++
++  @override
++  bool shouldRepaint(_MarkPainter old) => old.level != level;
++}
++
++class _GlancePainter extends CustomPainter {
++  _GlancePainter({
++    required this.clock,
++    required this.level,
++    required this.words,
++  }) : super(repaint: clock);
++
++  static const double length = 2.6;
++  static const _ground = Color(0xFF111113);
++  static const _ink = Color(0xFFECEBE6);
++  static const _yellow = Color(0xFFFFF300);
++
++  final ValueNotifier<double> clock;
++  final double level;
++  final String words;
++
++  final _number = TextPainter(textDirection: TextDirection.ltr);
++  final _line = TextPainter(textDirection: TextDirection.ltr);
++
++  static double _part(double t, double from, double to) =>
++      ((t - from) / (to - from)).clamp(0.0, 1.0);
++
++  static double _ease(double k) => 1 - math.pow(1 - k, 3).toDouble();
++
++  @override
++  void paint(Canvas canvas, Size size) {
++    final t = clock.value;
++    final seen = _part(t, 0, .22) * (1 - _part(t, length - .4, length - .05));
++    if (seen <= 0) return;
++    canvas.drawColor(
++      _ground.withValues(alpha: .94 * seen),
++      BlendMode.srcOver,
++    );
++    final r = math.min(size.width * .27, size.height * .18);
++    final h = r * math.sqrt(3);
++    final cx = size.width / 2, top = size.height * .46 - h * .6;
++    final triangle = Path()
++      ..addPolygon([
++        Offset(cx - r, top),
++        Offset(cx + r, top),
++        Offset(cx, top + h),
++      ], true);
++
++    final filled = _ease(_part(t, .3, 1.25)) * level;
++    final box = Rect.fromLTRB(cx - r, top, cx + r, top + h);
++    final surface = box.bottom - h * filled;
++    final Float32List map = mapPicture(Size(box.width, box.height + 60));
++    canvas
++      ..save()
++      ..clipPath(triangle)
++      ..drawRect(
++        Rect.fromLTRB(box.left, surface, box.right, box.bottom),
++        Paint()..color = _yellow.withValues(alpha: seen),
++      )
++      ..translate(box.left, box.top - 60 + 16 * t);
++    canvas.drawRawPoints(
++      ui.PointMode.lines,
++      map,
++      Paint()
++        ..strokeWidth = 1
++        ..blendMode = BlendMode.srcOver
++        ..color = const Color(0xFF77776A).withValues(alpha: .55 * seen),
++    );
++    canvas.restore();
++
++    // The outline runs once around.
++    final edge = _outer(cx, top, r, h).computeMetrics().first;
++    canvas.drawPath(
++      edge.extractPath(0, edge.length * _ease(_part(t, .05, .6))),
++      Paint()
++        ..style = PaintingStyle.stroke
++        ..strokeWidth = 3
++        ..color = _yellow.withValues(alpha: seen),
++    );
++
++    _number
++      ..text = TextSpan(
++        style: ShellText.cardTitle.copyWith(
++          color: _ink.withValues(alpha: seen),
++          fontSize: 64,
++          fontWeight: FontWeight.w300,
++          height: 1,
++          fontFeatures: const [FontFeature.tabularFigures()],
++        ),
++        children: [
++          TextSpan(text: '${(filled * 100).round()}'),
++          const TextSpan(text: ' %', style: TextStyle(fontSize: 26)),
++        ],
++      )
++      ..layout()
++      ..paint(canvas, Offset(cx - _number.width / 2, box.bottom + 40));
++    _line
++      ..text = TextSpan(
++        text: words,
++        style: ShellText.cardTitle.copyWith(
++          color: _ink.withValues(alpha: .7 * seen * _part(t, .35, .7)),
++          fontSize: 16,
++          fontWeight: FontWeight.w400,
++          height: 1,
++        ),
++      )
++      ..layout()
++      ..paint(canvas, Offset(cx - _line.width / 2, box.bottom + 118));
++  }
++
++  static Path _outer(double cx, double top, double r, double h) {
++    const out = 1.16;
++    final middle = top + h / 3;
++    Offset at(double x, double y) =>
++        Offset(cx + (x - cx) * out, middle + (y - middle) * out);
++    return Path()..addPolygon([
++      at(cx, top + h),
++      at(cx - r, top),
++      at(cx + r, top),
++    ], true);
++  }
++
++  @override
++  bool shouldRepaint(_GlancePainter old) =>
++      old.level != level || old.words != words;
++}
 diff --git a/plugins/denial_desktop/lib/src/features/mobile/mobile_primary_window_stage.dart b/plugins/denial_desktop/lib/src/features/mobile/mobile_primary_window_stage.dart
 index a9fd7f2..2dac68a 100644
 --- a/plugins/denial_desktop/lib/src/features/mobile/mobile_primary_window_stage.dart
@@ -848,17 +1289,21 @@ index 0000000..c849d4d
 +}
 diff --git a/plugins/denial_desktop/lib/src/features/mobile/phone_window_rect.dart b/plugins/denial_desktop/lib/src/features/mobile/phone_window_rect.dart
 new file mode 100644
-index 0000000..2629270
+index 0000000..308442c
 --- /dev/null
 +++ b/plugins/denial_desktop/lib/src/features/mobile/phone_window_rect.dart
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,205 @@
++import 'dart:math' as math;
++
++import 'package:denial_flutter_sdk/glass_configuration.dart';
 +import 'package:denial_flutter_sdk/models.dart';
 +import 'package:denial_flutter_sdk/rendering.dart';
++import 'package:denial_flutter_sdk/shell_theme.dart';
 +import 'package:flutter/widgets.dart';
 +
 +/// A phone app at its own height. An app that ends above the home pill keeps
-+/// its size, and its lowest row fills the strip under it, as deniald does for
-+/// the status bar. [WindowContentRect] alone would stretch the app over it.
++/// its size, and the start of its lowest row, nearly always plain ground, fills
++/// the strip under it. The whole row would smear what the edge cuts through. [WindowContentRect] alone would stretch the app over it.
 +class PhoneWindowRect extends StatelessWidget {
 +  const PhoneWindowRect({
 +    super.key,
@@ -886,7 +1331,22 @@ index 0000000..2629270
 +  /// The strip shows the app this many times taller, so one row fills it.
 +  static const double _strip = 40;
 +
-+  Widget _content({required bool fit, double? aspect}) => WindowContentRect(
++  /// And this many times wider, so the strip shows only its first few points.
++  static const double _stripWide = 60;
++
++  Widget _content(BuildContext context, {required bool fit, double? aspect}) =>
++      !window.isLocalFlutter &&
++          borderRadius == BorderRadius.zero &&
++          _PlainWindow.fits(context, window, applyBackdrop: applyBackdrop)
++      ? _PlainWindow(
++          window: window,
++          applyBackdrop: applyBackdrop,
++          fitWidth: fit,
++          heightPerWidth: aspect,
++        )
++      : _plane(fit: fit, aspect: aspect);
++
++  Widget _plane({required bool fit, double? aspect}) => WindowContentRect(
 +    window: window,
 +    borderRadius: borderRadius,
 +    active: active,
@@ -919,6 +1379,7 @@ index 0000000..2629270
 +        fit: StackFit.expand,
 +        children: [
 +          _content(
++            context,
 +            fit: fitWidth || strip,
 +            aspect: fitWidth ? heightPerWidth : null,
 +          ),
@@ -931,12 +1392,15 @@ index 0000000..2629270
 +              child: IgnorePointer(
 +                child: ClipRect(
 +                  child: OverflowBox(
-+                    alignment: Alignment.bottomCenter,
++                    alignment: Alignment.bottomLeft,
++                    minWidth: size.width * _stripWide,
++                    maxWidth: size.width * _stripWide,
 +                    minHeight: drawn * _strip,
 +                    maxHeight: drawn * _strip,
 +                    child: _content(
++                      context,
 +                      fit: true,
-+                      aspect: drawn * _strip / size.width,
++                      aspect: drawn * _strip / (size.width * _stripWide),
 +                    ),
 +                  ),
 +                ),
@@ -946,6 +1410,93 @@ index 0000000..2629270
 +      );
 +    },
 +  );
++}
++
++/// An app without round corners, as a plain picture. The window plane works
++/// out corners, frame and glass for every pixel, which takes a Mali-G72 12 ms
++/// for the whole screen, two thirds of a frame; the picture takes 2 ms. Moving
++/// cards have round corners and stay planes.
++class _PlainWindow extends StatelessWidget {
++  const _PlainWindow({
++    required this.window,
++    required this.applyBackdrop,
++    required this.fitWidth,
++    required this.heightPerWidth,
++  });
++
++  final DenialWindow window;
++  final bool applyBackdrop;
++  final bool fitWidth;
++  final double? heightPerWidth;
++
++  static bool _glass(ShellThemeData theme, DenialWindow window, bool wanted) =>
++      wanted &&
++      window.showsBackdrop &&
++      theme.backdropBlurEnabled &&
++      (theme.transparencyMode == ShellTransparencyMode.glass ||
++          theme.backdropBlurSigma > 0);
++
++  /// Live glass needs the plane; a frost taken once is a layer of its own.
++  static bool fits(
++    BuildContext context,
++    DenialWindow window, {
++    required bool applyBackdrop,
++  }) =>
++      !_glass(ShellTheme.of(context), window, applyBackdrop) ||
++      WindowBackdropCache.maybeOf(context) != null;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = ShellTheme.of(context);
++    final cache = _glass(theme, window, applyBackdrop)
++        ? WindowBackdropCache.maybeOf(context)
++        : null;
++    final own = window.surfaceWidth > 0 && window.surfaceHeight > 0
++        ? Size(window.surfaceWidth, window.surfaceHeight)
++        : Size(window.width.toDouble(), window.height.toDouble());
++    final ratio = MediaQuery.devicePixelRatioOf(context);
++    return LayoutBuilder(
++      builder: (context, constraints) {
++        final parent = constraints.biggest;
++        if (own.isEmpty || parent.isEmpty || !parent.isFinite) {
++          return const SizedBox.shrink();
++        }
++        final wide = parent.width / own.width;
++        final aspect = fitWidth ? heightPerWidth : null;
++        final size = aspect != null
++            ? Size(parent.width, parent.width * aspect)
++            : own * (fitWidth ? wide : math.max(wide, parent.height / own.height));
++        final picture = OverflowBox(
++          alignment: Alignment.topCenter,
++          minWidth: size.width,
++          maxWidth: size.width,
++          minHeight: size.height,
++          maxHeight: size.height,
++          child: WindowSurfaceTree(
++            window: window,
++            includePopups: true,
++            filterQuality: FilterQuality.low,
++            presentationScale: ratio,
++          ),
++        );
++        return ClipRect(
++          child: cache == null
++              ? picture
++              : Stack(
++                  fit: StackFit.expand,
++                  children: [
++                    WindowBackdropSlice(
++                      cache: cache,
++                      borderRadius: BorderRadius.zero,
++                      glass: theme.windowGlassShading,
++                    ),
++                    picture,
++                  ],
++                ),
++        );
++      },
++    );
++  }
 +}
 diff --git a/plugins/denial_desktop/lib/src/features/mobile/start_cover.dart b/plugins/denial_desktop/lib/src/features/mobile/start_cover.dart
 new file mode 100644
@@ -1316,10 +1867,10 @@ index 0000000..e38512e
 +    '2 1255.6 740.0 1263.6ZM746.2 1255.0 743.1 1253.2 748.1 1245.3H752.8Z';
 diff --git a/plugins/denial_desktop/lib/src/features/mobile/start_cover_painter.dart b/plugins/denial_desktop/lib/src/features/mobile/start_cover_painter.dart
 new file mode 100644
-index 0000000..023ee4a
+index 0000000..f82a402
 --- /dev/null
 +++ b/plugins/denial_desktop/lib/src/features/mobile/start_cover_painter.dart
-@@ -0,0 +1,492 @@
+@@ -0,0 +1,508 @@
 +import 'dart:math' as math;
 +import 'dart:typed_data';
 +import 'dart:ui' as ui;
@@ -1404,6 +1955,22 @@ index 0000000..023ee4a
 +    }
 +  }
 +  return [for (final group in found) Float32List.fromList(group)];
++}
++
++final Map<Size, Float32List> _pictured = {};
++
++/// The animation's map standing still over [size], as pairs of points.
++Float32List mapPicture(Size size) {
++  final kept = _pictured[size];
++  if (kept != null) return kept;
++  if (_pictured.length > 5) _pictured.clear();
++  return _pictured[size] = _mapLines(
++    area: Offset.zero & size,
++    cell: 7,
++    groups: 1,
++    height: (x, y) => 4.5 * _land(x * 2.4 + 800, y * 2.4, 3),
++    keep: (_, _) => 0,
++  ).single;
 +}
 +
 +/// The corners of a triangle standing on its tip: left, right, tip.
@@ -1913,6 +2480,166 @@ index 1ad8816..324fc91 100644
 +    );
 +  }
 +}
+diff --git a/plugins/denial_desktop/lib/src/state/flash_signal.dart b/plugins/denial_desktop/lib/src/state/flash_signal.dart
+new file mode 100644
+index 0000000..ee39d02
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/state/flash_signal.dart
+@@ -0,0 +1,154 @@
++import 'dart:async';
++
++import 'package:denial_flutter_sdk/state.dart';
++import 'package:denial_flutter_sdk/system_services.dart';
++import 'package:flutter/foundation.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++/// What the flashlight can say by itself.
++enum FlashSignalKind { sos, beacon, message }
++
++/// International Morse code (ITU-R M.1677-1).
++const Map<String, String> _morse = {
++  'a': '.-', 'b': '-...', 'c': '-.-.', 'd': '-..', 'e': '.', 'f': '..-.', //
++  'g': '--.', 'h': '....', 'i': '..', 'j': '.---', 'k': '-.-', 'l': '.-..',
++  'm': '--', 'n': '-.', 'o': '---', 'p': '.--.', 'q': '--.-', 'r': '.-.',
++  's': '...', 't': '-', 'u': '..-', 'v': '...-', 'w': '.--', 'x': '-..-',
++  'y': '-.--', 'z': '--..', '0': '-----', '1': '.----', '2': '..---',
++  '3': '...--', '4': '....-', '5': '.....', '6': '-....', '7': '--...',
++  '8': '---..', '9': '----.', '.': '.-.-.-', ',': '--..--', '?': '..--..',
++  "'": '.----.', '/': '-..-.', '(': '-.--.', ')': '-.--.-', ':': '---...',
++  '=': '-...-', '+': '.-.-.', '-': '-....-', '"': '.-..-.', '@': '.--.-.',
++};
++
++/// The code of one letter; empty for a space and for what has none.
++String morseOf(String letter) => _morse[letter.toLowerCase()] ?? '';
++
++/// One stretch of light or dark, in dots, and the letter it belongs to.
++typedef FlashStep = ({bool on, int dots, int letter});
++
++/// A dash is three dots; one dot of dark parts signs, three letters, seven
++/// words. Letters without a code are skipped.
++List<FlashStep> morseSteps(String text) {
++  final steps = <FlashStep>[];
++  var gap = 0;
++  for (var i = 0; i < text.length; i++) {
++    final code = morseOf(text[i]);
++    if (code.isEmpty) {
++      if (text[i].trim().isEmpty && steps.isNotEmpty) gap = 7;
++      continue;
++    }
++    if (steps.isNotEmpty) {
++      steps.add((on: false, dots: gap == 0 ? 3 : gap, letter: i));
++    }
++    gap = 0;
++    for (var s = 0; s < code.length; s++) {
++      if (s > 0) steps.add((on: false, dots: 1, letter: i));
++      steps.add((on: true, dots: code[s] == '-' ? 3 : 1, letter: i));
++    }
++  }
++  return steps;
++}
++
++/// SOS is sent as one sign, without the pauses between letters.
++final List<FlashStep> sosSteps = [
++  for (final (i, sign) in '...---...'.split('').indexed) ...[
++    if (i > 0) (on: false, dots: 1, letter: 0),
++    (on: true, dots: sign == '-' ? 3 : 1, letter: 0),
++  ],
++  (on: false, dots: 7, letter: 0),
++];
++
++/// A short flash every two seconds, to be found by.
++const List<FlashStep> _beaconSteps = [
++  (on: true, dots: 1, letter: 0),
++  (on: false, dots: 9, letter: 0),
++];
++
++@immutable
++class FlashSignal {
++  const FlashSignal(this.kind, {this.text = '', this.letter = 0});
++
++  final FlashSignalKind kind;
++  final String text;
++
++  /// The place in [text] being sent.
++  final int letter;
++}
++
++final flashSignalProvider = NotifierProvider<FlashSignalNotifier, FlashSignal?>(
++  FlashSignalNotifier.new,
++);
++
++/// Sends one signal at a time; it goes on with the shade closed. Afterwards
++/// the light is as it was before.
++class FlashSignalNotifier extends Notifier<FlashSignal?> {
++  static const Duration dot = Duration(milliseconds: 200);
++
++  Timer? _timer;
++  bool _wasOn = false;
++  double _level = 0.5;
++
++  @override
++  FlashSignal? build() {
++    ref.onDispose(() => _timer?.cancel());
++    return null;
++  }
++
++  void toggle(FlashSignalKind kind) =>
++      state?.kind == kind ? stop() : start(kind);
++
++  void start(FlashSignalKind kind, {String text = ''}) {
++    final steps = switch (kind) {
++      FlashSignalKind.sos => sosSteps,
++      FlashSignalKind.beacon => _beaconSteps,
++      FlashSignalKind.message => morseSteps(text),
++    };
++    final light = ref.read(flashlightProvider);
++    if (steps.isEmpty || !light.available) return;
++    if (state == null) {
++      _wasOn = light.on;
++      _level = light.level;
++    }
++    state = FlashSignal(kind, text: text);
++    _run(steps, repeat: kind != FlashSignalKind.message);
++  }
++
++  /// Without [restore] the light is left to whoever changes it next.
++  void stop({bool restore = true}) {
++    _timer?.cancel();
++    if (state == null) return;
++    state = null;
++    if (!restore) return;
++    ref.read(flashlightServiceProvider)
++      ..apply(on: false, level: _level)
++      ..apply(on: _wasOn, level: _level);
++  }
++
++  /// Every step is timed from the start, so late timers do not add up.
++  void _run(List<FlashStep> steps, {required bool repeat}) {
++    _timer?.cancel();
++    final service = ref.read(flashlightServiceProvider);
++    final clock = Stopwatch()..start();
++    var due = const Duration(milliseconds: 300);
++    var at = 0;
++    service.apply(on: false);
++    void next() {
++      if (at == steps.length) {
++        if (!repeat) return stop();
++        at = 0;
++      }
++      final step = steps[at++];
++      service.apply(on: step.on, level: step.on ? 1.0 : null);
++      final now = state;
++      if (now != null && now.letter != step.letter) {
++        state = FlashSignal(now.kind, text: now.text, letter: step.letter);
++      }
++      due += dot * step.dots;
++      final wait = due - clock.elapsed;
++      _timer = Timer(wait.isNegative ? Duration.zero : wait, next);
++    }
++
++    _timer = Timer(due, next);
++  }
++}
 diff --git a/plugins/denial_desktop/lib/src/state/mobile_quick_tile_layout.dart b/plugins/denial_desktop/lib/src/state/mobile_quick_tile_layout.dart
 index 4c6f1ef..3bce20c 100644
 --- a/plugins/denial_desktop/lib/src/state/mobile_quick_tile_layout.dart
@@ -1933,6 +2660,146 @@ index 4c6f1ef..3bce20c 100644
    };
  
    /// Built-in tiles that start disabled (below the edit divider) until the
+diff --git a/plugins/denial_desktop/lib/src/state/notification_log.dart b/plugins/denial_desktop/lib/src/state/notification_log.dart
+new file mode 100644
+index 0000000..a203af5
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/state/notification_log.dart
+@@ -0,0 +1,134 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++
++
++import 'package:denial_flutter_sdk/models.dart';
++import 'package:denial_flutter_sdk/state.dart';
++
++/// Keeps what came in, for the History app, and knows the apps the owner made
++/// quiet. Both programs share two files: `$XDG_CONFIG_HOME/denial/notices.json`
++/// (`{"keep": 30, "quiet": ["some.app"]}`, days and names; 0 days keeps
++/// nothing) and `$XDG_STATE_HOME/denial/notices.jsonl`, one notification in
++/// each line. Only the owner can read the latter; the History app shortens it.
++class NotificationLog {
++  NotificationLog({String? config, String? state})
++    : _config = File('${config ?? _base('XDG_CONFIG_HOME', '.config')}/denial/notices.json'),
++      _log = File('${state ?? _base('XDG_STATE_HOME', '.local/state')}/denial/notices.jsonl');
++
++  static String _base(String name, String folder) {
++    final value = Platform.environment[name];
++    return value == null || value.isEmpty
++        ? '${Platform.environment['HOME']}/$folder'
++        : value;
++  }
++
++  final File _config;
++  final File _log;
++  DateTime? _read;
++  int _keep = 30;
++  Set<String> _quiet = const {};
++  Future<void> _last = Future<void>.value();
++  final Map<int, String> _seen = <int, String>{};
++
++  void _refresh() {
++    try {
++      final stat = _config.statSync();
++      final changed = stat.type == FileSystemEntityType.file ? stat.modified : null;
++      if (changed == _read) return;
++      _read = changed;
++      _keep = 30;
++      _quiet = const {};
++      if (changed == null) return;
++      final json = jsonDecode(_config.readAsStringSync());
++      if (json is! Map) return;
++      if (json['keep'] case final int keep) _keep = keep;
++      if (json['quiet'] case final List<Object?> quiet) {
++        _quiet = quiet.whereType<String>().toSet();
++      }
++    } on Object {
++      // A damaged file changes nothing.
++    }
++  }
++
++  static String appOf(DesktopNotification notification) =>
++      notification.desktopEntry.isNotEmpty
++      ? notification.desktopEntry
++      : notification.appName;
++
++  /// Whether the app's notifications go to the shade only. Urgent ones never do.
++  bool isQuiet(DesktopNotification notification) {
++    _refresh();
++    return notification.urgency != DesktopNotificationUrgency.critical &&
++        _quiet.contains(appOf(notification));
++  }
++
++  void add(DesktopNotification notification) {
++    _refresh();
++    if (_keep <= 0 || notification.hasProgress || notification.groupSummary) {
++      return;
++    }
++    final text = '${notification.summary}\n${notification.body}';
++    if (text.trim().isEmpty || _seen[notification.id] == text) return;
++    if (_seen.length > 200) _seen.clear();
++    _seen[notification.id] = text;
++    final line = jsonEncode({
++      't': DateTime.now().millisecondsSinceEpoch ~/ 1000,
++      'app': appOf(notification),
++      'name': notification.appName,
++      'title': _short(notification.summary, 300),
++      'text': _short(notification.body, 2000),
++    });
++    _last = _last.then((_) => _write(line));
++  }
++
++  static String _short(String text, int length) =>
++      text.length <= length ? text : text.substring(0, length);
++
++  Future<void> _write(String line) async {
++    try {
++      if (!await _log.exists()) {
++        await _log.create(recursive: true);
++        await Process.run('chmod', ['600', _log.path]);
++      }
++      await _log.writeAsString('$line\n', mode: FileMode.append);
++    } on Object {
++      // A full disk costs the history, not the notification.
++    }
++  }
++}
++
++/// The shell's notifications with a history: every one is written down, and
++/// those of quiet apps go to the shade without a banner or a lit screen.
++class LoggedNotificationsController extends DesktopNotificationsController {
++  final NotificationLog _log = NotificationLog();
++
++  @override
++  DesktopNotificationsState build() {
++    final events = ref.watch(denialBridgeProvider).notificationEvents.listen((
++      event,
++    ) {
++      final notification = event.notification;
++      if (event.kind != DesktopNotificationEventKind.closed &&
++          notification != null) {
++        _log.add(notification);
++      }
++    });
++    ref.onDispose(events.cancel);
++    return super.build();
++  }
++
++  @override
++  set state(DesktopNotificationsState value) {
++    final queue = value.bannerQueue;
++    final loud = [
++      for (final id in queue)
++        if (value.active[id] case final notification?
++            when !_log.isQuiet(notification))
++          id,
++    ];
++    super.state = loud.length == queue.length
++        ? value
++        : value.copyWith(bannerQueue: List<int>.unmodifiable(loud));
++  }
++}
 diff --git a/plugins/denial_desktop/lib/src/state/osk_shape.dart b/plugins/denial_desktop/lib/src/state/osk_shape.dart
 index b0089f7..9ed3dd5 100644
 --- a/plugins/denial_desktop/lib/src/state/osk_shape.dart
@@ -2586,8 +3453,37 @@ index 2091f97..a153258 100644
                              key: ValueKey<int>(shown.objectId),
                              window: shown,
                              // Glass would hide the app beneath.
+diff --git a/plugins/denial_desktop/lib/src/widgets/bottom_gesture_handle.dart b/plugins/denial_desktop/lib/src/widgets/bottom_gesture_handle.dart
+index 88d7a74..f6394a2 100644
+--- a/plugins/denial_desktop/lib/src/widgets/bottom_gesture_handle.dart
++++ b/plugins/denial_desktop/lib/src/widgets/bottom_gesture_handle.dart
+@@ -133,10 +133,10 @@ class _BottomGestureHandleState extends ConsumerState<BottomGestureHandle>
+       if (recents) ref.read(hapticsServiceProvider).pulse();
+     }
+     _armed.value = _overviewVisible
+-        ? drag.dy > _closeDistance
++        ? drag.dy.abs() > _closeDistance
+         : recents || _horizontalSwitchArmed(drag, hasTarget: _hasSwitchTarget);
+     final progress = _overviewVisible
+-        ? drag.dy / _closeDistance
++        ? drag.dy.abs() / _closeDistance
+         : [
+             up / _recentsArmTravel,
+             if (_hasSwitchTarget) drag.dx.abs() / _switchDistance,
+@@ -385,7 +385,10 @@ class _BottomGestureHandleState extends ConsumerState<BottomGestureHandle>
+     final currentState = ref.read(referenceShellProvider);
+ 
+     if (currentState.overviewVisible) {
+-      if (drag.dy > _closeDistance || velocity.dy > _flickVelocity) {
++      // Up goes home, as on Android; down does as well.
++      if (drag.dy.abs() > _closeDistance ||
++          velocity.dy > _flickVelocity ||
++          velocity.dy < -_homeFlickVelocity) {
+         controller.closeOverview();
+         return true;
+       }
 diff --git a/plugins/denial_desktop/lib/src/widgets/edge_panel_layer.dart b/plugins/denial_desktop/lib/src/widgets/edge_panel_layer.dart
-index e45e689..e96f201 100644
+index e45e689..13f71c5 100644
 --- a/plugins/denial_desktop/lib/src/widgets/edge_panel_layer.dart
 +++ b/plugins/denial_desktop/lib/src/widgets/edge_panel_layer.dart
 @@ -1,6 +1,8 @@
@@ -2599,22 +3495,32 @@ index e45e689..e96f201 100644
  import 'package:flutter/foundation.dart' show ValueListenable;
  import 'package:flutter/widgets.dart';
  import 'package:flutter_riverpod/flutter_riverpod.dart';
-@@ -14,6 +16,7 @@ import 'package:denial_flutter_sdk/shell_theme.dart';
+@@ -14,6 +16,8 @@ import 'package:denial_flutter_sdk/shell_theme.dart';
  import 'gesture_pill_tuck.dart';
  import 'liquid_pill.dart';
  import 'sampled_ink.dart';
++import 'osk/osk_endfield.dart';
 +import 'osk/osk_look.dart';
  import 'osk/shell_osk_host.dart';
  import '../state/input_deck.dart';
  import '../state/osk_shape.dart';
-@@ -826,6 +829,28 @@ class _EdgePanelContent extends ConsumerWidget {
+@@ -826,6 +830,37 @@ class _EdgePanelContent extends ConsumerWidget {
              ),
            ),
          ),
 +        ValueListenableBuilder<OskLook>(
 +          valueListenable: oskLook,
 +          builder: (context, look, _) => look.picture == null
-+              ? const SizedBox()
++              ? look.plates
++                    ? ClipRRect(
++                        borderRadius: BorderRadius.vertical(
++                          top: Radius.circular(theme.panelRadius),
++                        ),
++                        child: const RepaintBoundary(
++                          child: OskEndfieldGround(),
++                        ),
++                      )
++                    : const SizedBox()
 +              : ClipRRect(
 +                  borderRadius: BorderRadius.vertical(
 +                    top: Radius.circular(theme.panelRadius),
@@ -3169,7 +4075,7 @@ index 8ce4087..2d6b1ba 100644
                      _portrait(context),
                  ],
 diff --git a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_layer.dart b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_layer.dart
-index 0a7fc03..1fb64bf 100644
+index 0a7fc03..424d060 100644
 --- a/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_layer.dart
 +++ b/plugins/denial_desktop/lib/src/widgets/lock/lock_screen_layer.dart
 @@ -57,6 +57,7 @@ import '../../state/notification_groups.dart';
@@ -3180,7 +4086,13 @@ index 0a7fc03..1fb64bf 100644
  import '../notification_banner.dart';
  
  import 'package:denial_flutter_sdk/effects.dart' show ShellBackdropBlur;
-@@ -71,6 +72,7 @@ import '../../state/phone_desk.dart';
+@@ -66,11 +67,13 @@ import '../shade/plugin_status_marks.dart';
+ import '../shade/status_glyphs.dart';
+ 
+ import 'sim_pin_lock.dart';
++import '../../features/mobile/charging_glance.dart' show ChargingMark;
+ import '../../features/mobile/mobile_wallpaper_client.dart';
+ import '../../state/phone_desk.dart';
  import '../../state/reference_shell_controller.dart';
  
  part 'lock_ambient_picture.dart';
@@ -3188,7 +4100,20 @@ index 0a7fc03..1fb64bf 100644
  part 'lock_authentication_panels.dart';
  part 'lock_pin_stage.dart';
  part 'lock_screen_editor.dart';
-@@ -381,6 +383,20 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
+@@ -307,9 +310,10 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
+     _redrawAmbient();
+   }
+ 
+-  void _redrawAmbient() {
++  void _redrawAmbient({bool always = false}) {
+     final bridge = ref.read(denialBridgeProvider);
+-    if (!bridge.ambientDisplayActive || _look != _AmbientLook.clock) {
++    if (!bridge.ambientDisplayActive ||
++        (!always && _look != _AmbientLook.clock)) {
+       return;
+     }
+     // Nothing draws while the output is off: deniald lights it for this,
+@@ -381,6 +385,20 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
            final desktop =
                shellProfile == ReferenceShellProfile.desktop ||
                outputs.length > 1;
@@ -3209,7 +4134,24 @@ index 0a7fc03..1fb64bf 100644
            late final Widget scene;
            if (outputs.length <= 1) {
              scene = Stack(
-@@ -441,7 +457,7 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
+@@ -433,6 +451,16 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
+                       !desktop && _look == _AmbientLook.fingerprint,
+                   subjectFalloff: !desktop && _look == _AmbientLook.picture,
+                 ),
++                if (!desktop && _look != _AmbientLook.fingerprint)
++                  Offstage(
++                    offstage: !_ambientShown,
++                    child: BurnInShift(
++                      child: ChargingMark(
++                        ambient: _ambient,
++                        redraw: () => _redrawAmbient(always: true),
++                      ),
++                    ),
++                  ),
+               ],
+             );
+           } else {
+@@ -441,7 +469,7 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
              scene = Stack(
                fit: StackFit.expand,
                children: [
@@ -3218,7 +4160,7 @@ index 0a7fc03..1fb64bf 100644
                    CustomPaint(
                      painter: _LockFillPainter(
                        color: context.shellColors.background,
-@@ -460,19 +476,21 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
+@@ -460,19 +488,21 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
                            padding: EdgeInsets.zero,
                            viewPadding: EdgeInsets.zero,
                          ),
@@ -3253,7 +4195,7 @@ index 0a7fc03..1fb64bf 100644
                          ),
                        ),
                      ),
-@@ -480,27 +498,18 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
+@@ -480,27 +510,18 @@ class _LockScreenLayerState extends ConsumerState<LockScreenLayer>
                ],
              );
            }
@@ -3301,12 +4243,85 @@ index 54e02a2..e52437b 100644
          parts.contains(HomeClockPart.time) ||
          parts.contains(HomeClockPart.date);
      // Keep the status and weather rows' layout size identical across the
+diff --git a/plugins/denial_desktop/lib/src/widgets/osk/osk_endfield.dart b/plugins/denial_desktop/lib/src/widgets/osk/osk_endfield.dart
+new file mode 100644
+index 0000000..5952386
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/widgets/osk/osk_endfield.dart
+@@ -0,0 +1,67 @@
++import 'dart:ui' show PointMode;
++
++import 'package:flutter/widgets.dart';
++
++import '../../features/mobile/start_cover_painter.dart' show mapPicture;
++
++/// The keyboard as charcoal plates with cut corners, like the phone's start
++/// animation and icons.
++abstract final class OskEndfield {
++  static const ground = Color(0xFF111113);
++  static const plate = Color(0xFF26262B);
++  static const dark = Color(0xFF18181B);
++  static const ink = Color(0xFFECEBE6);
++  static const grey = Color(0xFF9A9A95);
++  static const yellow = Color(0xFFFFF300);
++
++  /// Cut at two corners across from each other, as on the icons.
++  static ShapeDecoration cut(Color color, {double by = 8, Color? line}) =>
++      ShapeDecoration(
++        color: color,
++        shape: BeveledRectangleBorder(
++          borderRadius: BorderRadius.only(
++            topRight: Radius.circular(by),
++            bottomLeft: Radius.circular(by),
++          ),
++          side: BorderSide(color: line ?? ink.withValues(alpha: 0.1)),
++        ),
++      );
++}
++
++/// What lies behind the plates without a picture: the faint map.
++class OskEndfieldGround extends StatelessWidget {
++  const OskEndfieldGround({super.key});
++
++  @override
++  Widget build(BuildContext context) =>
++      const CustomPaint(
++        painter: MapLinesPainter(ground: OskEndfield.ground),
++        isComplex: true,
++      );
++}
++
++/// The map's faint lines over a plate.
++class MapLinesPainter extends CustomPainter {
++  const MapLinesPainter({this.ground, this.strength = 0.09});
++
++  final Color? ground;
++  final double strength;
++
++  @override
++  void paint(Canvas canvas, Size size) {
++    if (ground case final color?) {
++      canvas.drawRect(Offset.zero & size, Paint()..color = color);
++    }
++    canvas.drawRawPoints(
++      PointMode.lines,
++      mapPicture(size),
++      Paint()
++        ..color = OskEndfield.ink.withValues(alpha: strength)
++        ..strokeWidth = 0.7,
++    );
++  }
++
++  @override
++  bool shouldRepaint(MapLinesPainter old) =>
++      old.ground != ground || old.strength != strength;
++}
 diff --git a/plugins/denial_desktop/lib/src/widgets/osk/osk_look.dart b/plugins/denial_desktop/lib/src/widgets/osk/osk_look.dart
 new file mode 100644
-index 0000000..b93d962
+index 0000000..4c6f3f1
 --- /dev/null
 +++ b/plugins/denial_desktop/lib/src/widgets/osk/osk_look.dart
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,222 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:io';
@@ -3347,6 +4362,7 @@ index 0000000..b93d962
 +    this.side = 0,
 +    this.hold = 300,
 +    this.changed = const {},
++    this.plates = false,
 +  });
 +
 +  static const holdRange = (min: 150, max: 700);
@@ -3362,6 +4378,9 @@ index 0000000..b93d962
 +
 +  /// The options that are not as they come.
 +  final Set<OskOption> changed;
++
++  /// The keys are charcoal plates with cut corners.
++  final bool plates;
 +
 +  bool has(OskOption option) => option.byDefault != changed.contains(option);
 +
@@ -3380,9 +4399,11 @@ index 0000000..b93d962
 +    side: side,
 +    hold: hold,
 +    changed: changed,
++    plates: plates,
 +  );
 +
 +  OskLook copyWith({
++    bool? plates,
 +    double? dim,
 +    int? side,
 +    int? hold,
@@ -3393,6 +4414,7 @@ index 0000000..b93d962
 +    hold: hold ?? this.hold,
 +    changed: changed ?? this.changed,
 +    side: side ?? this.side,
++    plates: plates ?? this.plates,
 +  );
 +
 +  Map<String, Object?> toJson() => {
@@ -3401,6 +4423,7 @@ index 0000000..b93d962
 +    'hold': hold,
 +    'changed': [for (final option in changed) option.name],
 +    'side': side,
++    'keys': plates ? 'endfield' : 'plain',
 +    'emoji': recentEmoji,
 +  };
 +
@@ -3427,6 +4450,7 @@ index 0000000..b93d962
 +        -1 => -1,
 +        _ => 0,
 +      },
++      plates: json['keys'] == 'endfield',
 +    );
 +  }
 +}
@@ -3522,10 +4546,10 @@ index 0000000..b93d962
 +}
 diff --git a/plugins/denial_desktop/lib/src/widgets/osk/osk_pages.dart b/plugins/denial_desktop/lib/src/widgets/osk/osk_pages.dart
 new file mode 100644
-index 0000000..c26d968
+index 0000000..4e60a77
 --- /dev/null
 +++ b/plugins/denial_desktop/lib/src/widgets/osk/osk_pages.dart
-@@ -0,0 +1,909 @@
+@@ -0,0 +1,959 @@
 +import 'dart:io';
 +
 +import 'package:denial_flutter_sdk/shell_theme.dart';
@@ -3533,6 +4557,7 @@ index 0000000..c26d968
 +import 'package:flutter/widgets.dart';
 +import 'package:material_ui/material_ui.dart' show Icons;
 +
++import 'osk_endfield.dart';
 +import 'osk_look.dart';
 +import 'osk_words.dart';
 +import 'osk_symbols.dart';
@@ -4017,7 +5042,7 @@ index 0000000..c26d968
 +  }
 +}
 +
-+/// Chooses the picture behind the keys, how dark it is, and key borders.
++/// Chooses how the keys look, the picture behind them and how dark it is.
 +class OskLookPage extends StatefulWidget {
 +  const OskLookPage({
 +    super.key,
@@ -4064,9 +5089,10 @@ index 0000000..c26d968
 +                          crossAxisSpacing: 8,
 +                          childAspectRatio: 1.4,
 +                        ),
-+                    itemCount: pictures.length + 1,
++                    itemCount: pictures.length + 4,
 +                    itemBuilder: (context, index) {
-+                      final path = index == 0 ? null : pictures[index - 1];
++                      if (index < 3) return _keys(context, look, index, style);
++                      final path = index == 3 ? null : pictures[index - 4];
 +                      return _tile(context, look, path, style);
 +                    },
 +                  );
@@ -4086,29 +5112,77 @@ index 0000000..c26d968
 +                        oskLook.change(look.copyWith(dim: value * 0.85)),
 +                  ),
 +                ),
-+                GestureDetector(
-+                  behavior: HitTestBehavior.opaque,
-+                  onTap: () => oskLook.change(look.toggled(OskOption.borders)),
-+                  child: Padding(
-+                    padding: const EdgeInsets.symmetric(vertical: 12),
-+                    child: Row(
-+                      children: [
-+                        Icon(
-+                          look.has(OskOption.borders)
-+                              ? Icons.check_box_rounded
-+                              : Icons.check_box_outline_blank_rounded,
-+                          size: 20,
-+                          color: widget.color,
-+                        ),
-+                        const SizedBox(width: 4),
-+                        Text('Key borders', style: style),
-+                      ],
-+                    ),
-+                  ),
-+                ),
 +              ],
 +            ),
 +          ],
++        ),
++      ),
++    );
++  }
++
++  /// The three looks of the keys, each with a key as a sample.
++  Widget _keys(BuildContext context, OskLook look, int index, TextStyle style) {
++    final borders = look.has(OskOption.borders);
++    final chosen = switch (index) {
++      0 => !look.plates && !borders,
++      1 => !look.plates && borders,
++      _ => look.plates,
++    };
++    final theme = context.shellTheme;
++    return Semantics(
++      button: true,
++      selected: chosen,
++      child: GestureDetector(
++        behavior: HitTestBehavior.opaque,
++        onTap: () => oskLook.change(
++          (borders == (index == 1) ? look : look.toggled(OskOption.borders))
++              .copyWith(plates: index == 2),
++        ),
++        child: DecoratedBox(
++          decoration: BoxDecoration(
++            borderRadius: theme.borderRadius(12),
++            color: index == 2 ? OskEndfield.ground : null,
++            border: Border.all(
++              color: chosen
++                  ? theme.accentPalette.primary
++                  : widget.color.withValues(alpha: 0.2),
++              width: chosen ? 3 : 1,
++            ),
++          ),
++          child: Column(
++            mainAxisAlignment: MainAxisAlignment.center,
++            children: [
++              Container(
++                width: 30,
++                height: 36,
++                alignment: Alignment.center,
++                decoration: index == 2
++                    ? OskEndfield.cut(OskEndfield.plate)
++                    : BoxDecoration(
++                        color: widget.color.withValues(
++                          alpha: index == 1 ? 0.14 : 0,
++                        ),
++                        borderRadius: theme.borderRadius(12),
++                      ),
++                child: Text(
++                  'a',
++                  style: style.copyWith(
++                    fontSize: 22,
++                    height: 1,
++                    color: index == 2 ? OskEndfield.yellow : null,
++                  ),
++                ),
++              ),
++              const SizedBox(height: 6),
++              Text(
++                const ['Plain keys', 'Key borders', 'Endfield'][index],
++                style: style.copyWith(
++                  fontSize: 12,
++                  color: index == 2 ? OskEndfield.ink : null,
++                ),
++              ),
++            ],
++          ),
 +        ),
 +      ),
 +    );
@@ -4735,13 +5809,14 @@ index a17b4ca..ec13e46 100644
        inputMethodPanel: activeBridge.currentInputMethodPanel,
        onInputMethod: activeBridge.switchInputMethod,
 diff --git a/plugins/denial_desktop/lib/src/widgets/osk/shell_osk_panel.dart b/plugins/denial_desktop/lib/src/widgets/osk/shell_osk_panel.dart
-index b36c112..c52f61f 100644
+index b36c112..9a2a3cc 100644
 --- a/plugins/denial_desktop/lib/src/widgets/osk/shell_osk_panel.dart
 +++ b/plugins/denial_desktop/lib/src/widgets/osk/shell_osk_panel.dart
-@@ -17,6 +17,10 @@ import 'package:denial_flutter_sdk/tokens.dart';
+@@ -17,6 +17,11 @@ import 'package:denial_flutter_sdk/tokens.dart';
  import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
  import 'package:denial_desktop/src/widgets/osk/osk_denial_mark.dart';
  import 'package:denial_desktop/src/widgets/osk/osk_layouts.dart';
++import 'package:denial_desktop/src/widgets/osk/osk_endfield.dart';
 +import 'package:denial_desktop/src/widgets/osk/osk_look.dart';
 +import 'package:denial_desktop/src/widgets/osk/osk_pages.dart';
 +import 'package:denial_desktop/src/widgets/osk/osk_symbols.dart';
@@ -4749,7 +5824,7 @@ index b36c112..c52f61f 100644
  
  enum ShellOskKeyAction { text, key, space, backspace, enter, replace }
  
-@@ -192,6 +196,12 @@ class ShellOskPanel extends StatefulWidget {
+@@ -192,6 +197,12 @@ class ShellOskPanel extends StatefulWidget {
      this.onSwipe,
      this.clipboardPreview,
      this.onPasteClipboard,
@@ -4762,7 +5837,7 @@ index b36c112..c52f61f 100644
      this.inputMethodPanels,
      this.onCandidate,
      this.onCandidatePage,
-@@ -262,6 +272,20 @@ class ShellOskPanel extends StatefulWidget {
+@@ -262,6 +273,20 @@ class ShellOskPanel extends StatefulWidget {
    final String? clipboardPreview;
    final VoidCallback? onPasteClipboard;
  
@@ -4783,7 +5858,7 @@ index b36c112..c52f61f 100644
    /// An input method's candidates while it composes: the strip shows them
    /// in place of suggestions, and [onCandidate] picks one by its index.
    /// [onCandidatePage] turns forward with true.
-@@ -341,6 +365,10 @@ class _Touch {
+@@ -341,6 +366,10 @@ class _Touch {
    bool repeated = false;
    Timer? longPress;
  
@@ -4794,7 +5869,7 @@ index b36c112..c52f61f 100644
    /// Accented letters a long press opened, and the one under the finger.
    List<String>? accents;
    int accent = 0;
-@@ -394,7 +422,8 @@ const _punctuation = '.,!?;:';
+@@ -394,7 +423,8 @@ const _punctuation = '.,!?;:';
  
  class _ShellOskPanelState extends State<ShellOskPanel> {
    static const _shiftDoubleTap = Duration(milliseconds: 350);
@@ -4804,7 +5879,7 @@ index b36c112..c52f61f 100644
    static const _repeatDelay = Duration(milliseconds: 400);
    static const _repeatInterval = Duration(milliseconds: 55);
    static const _editorSyncGrace = Duration(milliseconds: 200);
-@@ -416,6 +445,10 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -416,6 +446,10 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
    bool _visible = true;
  
    _OskLayer _layer = _OskLayer.letters;
@@ -4815,7 +5890,7 @@ index b36c112..c52f61f 100644
    _Shift _shift = _Shift.off;
  
    /// Shift was set by automatic capitals, which may also clear it.
-@@ -468,6 +501,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -468,6 +502,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
    _SwipedWord? _swiped;
    bool _autoSpace = false;
    final _lastOskEdit = Stopwatch();
@@ -4823,7 +5898,7 @@ index b36c112..c52f61f 100644
    int? _pendingSwipeSerial;
    _Shift _pendingSwipeShift = _Shift.off;
  
-@@ -481,8 +515,11 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -481,8 +516,11 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
      _inputSubscription = widget.textInputStates?.listen(_handleInput);
      _listenPredictions();
      _listenCandidates();
@@ -4835,7 +5910,7 @@ index b36c112..c52f61f 100644
    void _listenCandidates() {
      _candidates.value = widget.inputMethodPanel;
      _candidateSubscription = widget.inputMethodPanels?.listen((panel) {
-@@ -574,6 +611,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -574,6 +612,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
  
    @override
    void dispose() {
@@ -4843,7 +5918,7 @@ index b36c112..c52f61f 100644
      unawaited(_inputSubscription?.cancel());
      unawaited(_predictionSubscription?.cancel());
      unawaited(_candidateSubscription?.cancel());
-@@ -747,7 +785,8 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -747,7 +786,8 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
  
    bool get _wantsCapital {
      final mode = _autoCapitals;
@@ -4853,7 +5928,7 @@ index b36c112..c52f61f 100644
        return false;
      }
      if (_typed.isEmpty) return _typedFromStart;
-@@ -849,6 +888,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -849,6 +889,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
    bool get _autocorrects {
      final input = _input;
      if (!widget.autocorrect ||
@@ -4861,7 +5936,7 @@ index b36c112..c52f61f 100644
          !_predicts ||
          input!.contentPurpose == _ContentType.purposeName) {
        return false;
-@@ -909,6 +949,16 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -909,6 +950,16 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
      return !' \n\t([{"\'/-'.contains(last);
    }
  
@@ -4878,7 +5953,7 @@ index b36c112..c52f61f 100644
    void _handlePrediction(DenialTextPrediction prediction) {
      final nextLanguages = prediction.languages.toSet();
      final languagesChanged = !setEquals(_languages, nextLanguages);
-@@ -964,15 +1014,17 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -964,15 +1015,17 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
        return;
      }
      _prediction = prediction;
@@ -4899,7 +5974,7 @@ index b36c112..c52f61f 100644
        autoCommit: committed != null,
      );
    }
-@@ -983,7 +1035,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -983,7 +1036,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
    /// as it is; it may submit.
    _Autocorrection? _correctWord(String separator) {
      final word = _word;
@@ -4908,7 +5983,7 @@ index b36c112..c52f61f 100644
      if (!_autocorrects ||
          separator == '\n' ||
          correction == null ||
-@@ -1022,6 +1074,15 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1022,6 +1075,15 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
      _update(() {
        if (choice == word) {
          _rejectedCorrections.add(word.toLowerCase());
@@ -4924,7 +5999,7 @@ index b36c112..c52f61f 100644
          widget.onKey?.call(const ShellOskKeyIntent.space());
        } else {
          widget.onKey?.call(ShellOskKeyIntent.replace(word, '$choice '));
-@@ -1039,8 +1100,17 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1039,8 +1101,17 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
    /// The layout's own accents first, then those of the languages
    /// predictions are installed for.
    List<String> _accentsFor(_OskKeySpec spec) {
@@ -4943,7 +6018,7 @@ index b36c112..c52f61f 100644
        for (final language in {_layout.language, ..._languages})
          ...?oskAccents[language]?[spec.value],
      }.toList(growable: false);
-@@ -1089,7 +1159,10 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1089,7 +1160,10 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
      _touches[pointer] = touch;
      widget.onKeyDown?.call();
      _pressed.press(key.spec);
@@ -4955,7 +6030,7 @@ index b36c112..c52f61f 100644
          ? _Bubble(key)
          : null;
      if (!_superArmed && _accentsFor(key.spec).isNotEmpty) {
-@@ -1148,9 +1221,11 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1148,9 +1222,11 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
        }
        return;
      }
@@ -4967,7 +6042,7 @@ index b36c112..c52f61f 100644
          (position - path.first.position).distance >=
              geometry.pitch * _swipeStart) {
        _startSwipe(touch);
-@@ -1173,6 +1248,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1173,6 +1249,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
      }
      touch.position = position;
      if (touch.key.hit.inflate(geometry.slideMargin).contains(position)) return;
@@ -4975,7 +6050,7 @@ index b36c112..c52f61f 100644
      final next = geometry.keyAt(position);
      if (next == null || next.spec == touch.key.spec) return;
      // The finger slid to another key: it types that one instead.
-@@ -1189,6 +1265,53 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1189,6 +1266,53 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
      }
    }
  
@@ -5029,7 +6104,7 @@ index b36c112..c52f61f 100644
    /// The finger swipes from here on: its key does not type, and the trail
    /// starts where it landed.
    void _startSwipe(_Touch touch) {
-@@ -1243,6 +1366,15 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1243,6 +1367,15 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
      );
    }
  
@@ -5045,7 +6120,7 @@ index b36c112..c52f61f 100644
    void _openAccents(_Touch touch) {
      touch.longPress = null;
      final accents = _accentsFor(touch.key.spec);
-@@ -1253,6 +1385,25 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1253,6 +1386,25 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
      _popup.value = _Bubble(touch.key, accents, 0);
    }
  
@@ -5071,7 +6146,7 @@ index b36c112..c52f61f 100644
    void _touchUp(int pointer) {
      final touch = _touches.remove(pointer);
      if (touch == null) return;
-@@ -1261,6 +1412,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1261,6 +1413,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
        widget.onKeyDown?.call();
        _sendSwipe(touch.path!);
      } else if (!touch.done) {
@@ -5079,7 +6154,7 @@ index b36c112..c52f61f 100644
        _commit(touch.key.spec, touch: touch);
      } else if (touch.repeated) {
        widget.onKeyDown?.call();
-@@ -1334,6 +1486,14 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1334,6 +1487,14 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
        return;
      }
      final accent = touch == null ? null : touch.accents?[touch.accent];
@@ -5094,7 +6169,7 @@ index b36c112..c52f61f 100644
      final text = accent == null
          ? spec.outputText(capital: capital)
          : capital
-@@ -1352,7 +1512,14 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1352,7 +1513,14 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
        return;
      }
      if (text.isNotEmpty && _separators.contains(text)) {
@@ -5109,7 +6184,7 @@ index b36c112..c52f61f 100644
        return;
      }
      _noteOskEdit();
-@@ -1368,6 +1535,13 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1368,6 +1536,13 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
        }
        _remember(text);
        _releaseShift(spec);
@@ -5123,7 +6198,7 @@ index b36c112..c52f61f 100644
      });
    }
  
-@@ -1453,9 +1627,26 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1453,9 +1628,26 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
          _sendCursorKey(_modifiedKey('Right'));
        case _OskControl.language:
          _onNextLayout?.call();
@@ -5150,7 +6225,7 @@ index b36c112..c52f61f 100644
    ShellOskKeyIntent _modifiedKey(String key) => ShellOskKeyIntent.key(
      key,
      ctrl: _ctrlArmed,
-@@ -1603,6 +1794,29 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1603,6 +1795,29 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
        );
        return;
      }
@@ -5180,7 +6255,7 @@ index b36c112..c52f61f 100644
      _OskLayer? nextLayer;
      if (intent.action == ShellOskKeyAction.space &&
          _layer != _OskLayer.letters) {
-@@ -1636,14 +1850,15 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1636,14 +1851,15 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
      return widget.layout ?? _usLayout;
    }
  
@@ -5199,7 +6274,7 @@ index b36c112..c52f61f 100644
      }
      return _letters;
    }
-@@ -1676,8 +1891,17 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1676,8 +1892,17 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
          ReferenceShellMetrics.oskShortcutsAtSides(view, split: widget.split);
      final shortcutRow = !deck && widget.shortcuts && !atSides && !split;
      _ctrlOnSymbols = !deck && !atSides && !shortcutRow && !split;
@@ -5209,16 +6284,16 @@ index b36c112..c52f61f 100644
 +        portrait &&
 +        oskLook.value.has(OskOption.numberRow) &&
 +        _layer != _OskLayer.numbers;
- 
--    return LayoutBuilder(
++
 +    final look = oskLook.value;
 +    final ink = _ink(context, look);
-+
+ 
+-    return LayoutBuilder(
 +    final board = LayoutBuilder(
        builder: (context, constraints) {
          final compact =
              constraints.maxWidth < 560 || constraints.maxHeight < 390;
-@@ -1701,7 +1925,10 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1701,7 +1926,10 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
                  horizontalPadding,
                  suggestions != null && !split ? 2.0 : (compact ? 10.0 : 14.0),
                  horizontalPadding,
@@ -5230,7 +6305,7 @@ index b36c112..c52f61f 100644
                );
          final keyGap = compact ? 5.0 : 6.0;
          final rowGap = compact ? 6.0 : 7.0;
-@@ -1736,17 +1963,25 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1736,17 +1964,25 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
            final shortcutSpace = shortcutRow
                ? ReferenceShellMetrics.oskShortcutRowExtent
                : 0.0;
@@ -5258,7 +6333,7 @@ index b36c112..c52f61f 100644
          }
          final ({double keys, double side, double? left})? sides;
          if (deckSides) {
-@@ -1792,6 +2027,9 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1792,6 +2028,9 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
                  rowHeight: rowHeight,
                  topRow: topRow,
                  topRowHeight: topRowHeight,
@@ -5268,7 +6343,7 @@ index b36c112..c52f61f 100644
                  sides: sides,
                  deckSides: deckSides,
                );
-@@ -1835,6 +2073,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1835,6 +2074,7 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
                                enterAction: _enterAction,
                                pressed: _pressed.listenableFor(key.spec),
                                onActivate: () => _commit(key.spec),
@@ -5276,7 +6351,7 @@ index b36c112..c52f61f 100644
                              ),
                            ),
                        ],
-@@ -1872,12 +2111,265 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1872,12 +2112,267 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
              ),
            ),
          );
@@ -5316,8 +6391,8 @@ index b36c112..c52f61f 100644
        },
      );
 +    return portrait && look.side != 0 ? _oneHanded(board, look, ink) : board;
-+  }
-+
+   }
+ 
 +  /// The text copied last, when it is short enough to be known whole.
 +  String? get _copied {
 +    if (widget.clipboardEntries.isEmpty) return null;
@@ -5388,8 +6463,8 @@ index b36c112..c52f61f 100644
 +        bottom: bottom,
 +      ),
 +    };
-   }
- 
++  }
++
 +  OskTool _pageTool(IconData icon, String label, OskPage page) =>
 +      OskTool(icon, label, () => _showPage(page), active: _page == page);
 +
@@ -5537,14 +6612,16 @@ index b36c112..c52f61f 100644
 +  }
 +
 +  /// Letters over a picture are white; over the panel they follow the theme.
-+  static Color _ink(BuildContext context, OskLook look) => look.picture == null
++  static Color _ink(BuildContext context, OskLook look) => look.plates
++      ? OskEndfield.ink
++      : look.picture == null
 +      ? context.shellColors.panelText
 +      : ShellMediaColors.contrastLight;
 +
    /// The suggestions, or the input method's candidates while it composes:
    /// above the keys, or between a split board's halves when [narrow].
    Widget _buildStrip(
-@@ -1906,16 +2398,22 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
+@@ -1906,16 +2401,22 @@ class _ShellOskPanelState extends State<ShellOskPanel> {
              )
            : ValueListenableBuilder<_StripSuggestions>(
                valueListenable: suggestions,
@@ -5577,7 +6654,7 @@ index b36c112..c52f61f 100644
              ),
      );
      if (!narrow) strip = SizedBox(height: height, child: strip);
-@@ -2416,6 +2914,8 @@ class _OskGeometry {
+@@ -2416,6 +2917,8 @@ class _OskGeometry {
      required double rowHeight,
      _OskRowData? topRow,
      double topRowHeight = 0,
@@ -5586,7 +6663,7 @@ index b36c112..c52f61f 100644
      ({double keys, double side, double? left})? sides,
      bool deckSides = false,
    }) {
-@@ -2565,12 +3065,26 @@ class _OskGeometry {
+@@ -2565,12 +3068,26 @@ class _OskGeometry {
            keyGap: keyGap,
            hit: Rect.fromLTRB(
              deckSides ? leftEdge : 0,
@@ -5614,7 +6691,7 @@ index b36c112..c52f61f 100644
        if (sides != null && deckSides) {
          shortcuts
            ..addAll(
-@@ -2725,8 +3239,12 @@ class _OskKeyCap extends StatelessWidget {
+@@ -2725,8 +3242,12 @@ class _OskKeyCap extends StatelessWidget {
      required this.enterAction,
      required this.pressed,
      required this.onActivate,
@@ -5627,7 +6704,7 @@ index b36c112..c52f61f 100644
    final _OskKeySpec spec;
    final bool deck;
    final double keyHeight;
-@@ -2746,6 +3264,8 @@ class _OskKeyCap extends StatelessWidget {
+@@ -2746,6 +3267,8 @@ class _OskKeyCap extends StatelessWidget {
  
    @override
    Widget build(BuildContext context) {
@@ -5636,7 +6713,7 @@ index b36c112..c52f61f 100644
      final control = spec.control;
      final theme = context.shellTheme;
      final colors = context.shellColors;
-@@ -2938,6 +3458,150 @@ class _OskKeyCap extends StatelessWidget {
+@@ -2938,6 +3461,215 @@ class _OskKeyCap extends StatelessWidget {
    }
  }
  
@@ -5657,15 +6734,32 @@ index b36c112..c52f61f 100644
 +      ctrlOnSymbols: ctrlOnSymbols,
 +    );
 +    final enter = control == _OskControl.enter;
++    final plates = look.plates;
 +    final pill =
-+        enter ||
-+        control == _OskControl.space ||
-+        control == _OskControl.symbols ||
-+        control == _OskControl.extraSymbols ||
-+        control == _OskControl.letters;
++        !plates &&
++        (enter ||
++            control == _OskControl.space ||
++            control == _OskControl.symbols ||
++            control == _OskControl.extraSymbols ||
++            control == _OskControl.letters);
 +    final Color surface;
 +    final Color content;
-+    if (enter) {
++    if (plates) {
++      final lit =
++          enter ||
++          (control == _OskControl.shift ? shift == _Shift.locked : selected);
++      surface = lit
++          ? OskEndfield.yellow
++          : (control == null || control == _OskControl.space
++                    ? OskEndfield.plate
++                    : OskEndfield.dark)
++                .withValues(alpha: look.picture == null ? 1 : 0.8);
++      content = lit
++          ? OskEndfield.ground
++          : selected
++          ? OskEndfield.yellow
++          : OskEndfield.ink;
++    } else if (enter) {
 +      surface = accent.primary;
 +      content = accent.onPrimary;
 +    } else if (selected && control != _OskControl.shift) {
@@ -5710,7 +6804,7 @@ index b36c112..c52f61f 100644
 +    final symbol = control == null && look.has(OskOption.symbolHints)
 +        ? oskLetterSymbols[spec.value]
 +        : null;
-+    final shadows = look.picture == null
++    final shadows = look.picture == null || plates
 +        ? null
 +        : const [Shadow(color: Color(0x66000000), blurRadius: 3)];
 +    final Widget glyph = icon != null
@@ -5755,6 +6849,54 @@ index b36c112..c52f61f 100644
 +              ),
 +            ],
 +          );
++    if (plates) {
++      final space = control == _OskControl.space;
++      final lit = surface == OskEndfield.yellow;
++      final still = space
++          ? Stack(
++              fit: StackFit.expand,
++              children: [
++                face,
++                const Align(
++                  alignment: Alignment.bottomCenter,
++                  child: SizedBox(
++                    width: 34,
++                    height: 3,
++                    child: ColoredBox(color: OskEndfield.yellow),
++                  ),
++                ),
++              ],
++            )
++          : face;
++      return Semantics(
++        button: true,
++        selected: selected,
++        label: spec.semanticLabel(shift: shift, l10n: l10n),
++        onTap: onActivate,
++        child: ValueListenableBuilder<bool>(
++          valueListenable: pressed,
++          child: still,
++          builder: (context, isPressed, child) => DecoratedBox(
++            decoration: OskEndfield.cut(
++              !isPressed
++                  ? surface
++                  : lit
++                  ? OskEndfield.ink
++                  : OskEndfield.yellow,
++            ),
++            child: isPressed && !lit
++                ? ColorFiltered(
++                    colorFilter: const ColorFilter.mode(
++                      OskEndfield.ground,
++                      BlendMode.srcIn,
++                    ),
++                    child: child,
++                  )
++                : child,
++          ),
++        ),
++      );
++    }
 +    // The pills are lower than their row, as the letters look.
 +    final inset = pill ? math.max(0.0, (keyHeight - 44) / 2) : 0.0;
 +    return Semantics(
@@ -5787,7 +6929,70 @@ index b36c112..c52f61f 100644
  enum _OskLabelSize { key, wide, shortcut }
  
  class _OskKeyLabel extends StatelessWidget {
-@@ -3396,10 +4060,13 @@ class _SuggestionStrip extends StatelessWidget {
+@@ -3018,8 +3750,14 @@ class _KeyPopup extends StatelessWidget {
+     final labels = choices == null
+         ? [bubble.placed.spec.shownText(capital: capital)]
+         : [for (final choice in choices) shown(choice)];
++    final plates = oskLook.value.plates;
++    final single = choices == null;
+     final style = ShellText.cardTitle.copyWith(
+-      color: context.shellColors.panelText,
++      color: !plates
++          ? context.shellColors.panelText
++          : single
++          ? OskEndfield.ground
++          : OskEndfield.ink,
+       fontSize: 37.5,
+       fontWeight: FontWeight.w600,
+       height: 1,
+@@ -3031,7 +3769,12 @@ class _KeyPopup extends StatelessWidget {
+       height: popupHeight,
+       child: IgnorePointer(
+         child: DecoratedBox(
+-          decoration: BoxDecoration(
++          decoration: plates
++              ? OskEndfield.cut(
++                  single ? OskEndfield.yellow : OskEndfield.dark,
++                  by: 11,
++                )
++              : BoxDecoration(
+             color: context.shellColors.surfaceContainerHighest,
+             borderRadius: context.shellTheme.borderRadius(14),
+             border: Border.all(color: context.shellColors.hairline),
+@@ -3052,9 +3795,13 @@ class _KeyPopup extends StatelessWidget {
+                     child: DecoratedBox(
+                       decoration: BoxDecoration(
+                         color: choices != null && index == bubble.selected
+-                            ? context.shellTheme.accentPalette.container
++                            ? plates
++                                  ? OskEndfield.yellow
++                                  : context.shellTheme.accentPalette.container
+                             : null,
+-                        borderRadius: context.shellTheme.borderRadius(10),
++                        borderRadius: plates
++                            ? null
++                            : context.shellTheme.borderRadius(10),
+                       ),
+                       child: Center(
+                         child: Text(
+@@ -3062,10 +3809,12 @@ class _KeyPopup extends StatelessWidget {
+                           softWrap: false,
+                           style: choices != null && index == bubble.selected
+                               ? style.copyWith(
+-                                  color: context
+-                                      .shellTheme
+-                                      .accentPalette
+-                                      .onContainer,
++                                  color: plates
++                                      ? OskEndfield.ground
++                                      : context
++                                            .shellTheme
++                                            .accentPalette
++                                            .onContainer,
+                                 )
+                               : style,
+                         ),
+@@ -3396,10 +4145,13 @@ class _SuggestionStrip extends StatelessWidget {
      required this.shortcuts,
      required this.onShortcuts,
      this.narrow = false,
@@ -5801,7 +7006,7 @@ index b36c112..c52f61f 100644
    final List<String> words;
    final bool autoCommit;
    final ValueChanged<String>? onSelected;
-@@ -3480,9 +4147,8 @@ class _SuggestionStrip extends StatelessWidget {
+@@ -3480,9 +4232,8 @@ class _SuggestionStrip extends StatelessWidget {
                        softWrap: false,
                        overflow: narrow ? null : TextOverflow.ellipsis,
                        style: ShellText.cardTitle.copyWith(
@@ -5813,7 +7018,7 @@ index b36c112..c52f61f 100644
                          fontWeight: index == 1 && autoCommit
                              ? FontWeight.w600
                              : FontWeight.w400,
-@@ -3766,6 +4432,7 @@ enum _OskControl {
+@@ -3766,6 +4517,7 @@ enum _OskControl {
    arrowLeft,
    arrowRight,
    language,
@@ -5821,7 +7026,7 @@ index b36c112..c52f61f 100644
  }
  
  class _OskRowData {
-@@ -3956,6 +4623,7 @@ class _OskKeySpec {
+@@ -3956,6 +4708,7 @@ class _OskKeySpec {
        _OskControl.arrowLeft => l10n.oskArrowLeft,
        _OskControl.arrowRight => l10n.oskArrowRight,
        _OskControl.language => l10n.settingsShortcutActionNextKeyboardLayout,
@@ -5829,7 +7034,7 @@ index b36c112..c52f61f 100644
        null => labelText(
          capital: shift != _Shift.off,
          ctrlArmed: false,
-@@ -4044,6 +4712,7 @@ class _OskKeySpec {
+@@ -4044,6 +4797,7 @@ class _OskKeySpec {
  List<_OskRowData> _buildLetterRows(
    OskLetterLayout layout, {
    required bool languageKey,
@@ -5837,7 +7042,7 @@ index b36c112..c52f61f 100644
  }) {
    final rows = layout.keys;
    final last = rows.length - 1;
-@@ -4077,7 +4746,38 @@ List<_OskRowData> _buildLetterRows(
+@@ -4077,7 +4831,38 @@ List<_OskRowData> _buildLetterRows(
          flex: edge,
        ),
      ]),
@@ -6641,19 +7846,423 @@ index 0000000..3c775be
 +    );
 +  }
 +}
+diff --git a/plugins/denial_desktop/lib/src/widgets/shade/flashlight_detail_surface.dart b/plugins/denial_desktop/lib/src/widgets/shade/flashlight_detail_surface.dart
+index afa069e..4696b65 100644
+--- a/plugins/denial_desktop/lib/src/widgets/shade/flashlight_detail_surface.dart
++++ b/plugins/denial_desktop/lib/src/widgets/shade/flashlight_detail_surface.dart
+@@ -1,40 +1,273 @@
+ import 'package:material_ui/material_ui.dart' show Icons;
++import 'package:flutter/services.dart';
+ import 'package:flutter/widgets.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
++import 'package:denial_flutter_sdk/input.dart';
+ import 'package:denial_flutter_sdk/shell_theme.dart';
+ import 'package:denial_flutter_sdk/state.dart';
++import 'package:denial_flutter_sdk/tokens.dart';
+ 
++import '../../state/flash_signal.dart';
++import '../../state/mobile_quick_tile_layout.dart';
++import '../connectivity/mobile_connection_dialog.dart';
+ import 'liquid_range_bar.dart';
++import 'quick_settings_tiles.dart';
++import 'shade_reference_geometry.dart';
+ 
+-/// Floating vertical torch brightness slider shown when long-pressing the
+-/// flashlight quick tile. Tapping outside the slider dismisses the popup.
+-class FlashlightDetailSurface extends ConsumerWidget {
++/// The flashlight's level, dark while a signal flashes it.
++double? flashlightBarValue(FlashlightState light, FlashSignal? signal) =>
++    !light.available ? null : (light.on || signal != null ? light.level : 0.0);
++
++/// The flashlight dialog, opened by holding the flashlight slider: its
++/// brightness with three presets, SOS, a beacon, and text sent as Morse code.
++class FlashlightDetailSurface extends StatelessWidget {
+   const FlashlightDetailSurface({super.key});
+ 
+   @override
+-  Widget build(BuildContext context, WidgetRef ref) {
+-    final flashlight = ref.watch(flashlightProvider);
+-    final controller = ref.read(flashlightProvider.notifier);
+-    final sliderValue = flashlight.available
+-        ? (flashlight.on ? flashlight.level : 0.0)
+-        : null;
+-
+-    return SafeArea(
+-      minimum: const EdgeInsets.all(24),
+-      child: Center(
+-        child: SizedBox(
+-          width: 112,
+-          height: 280,
+-          child: LiquidRangeBar(
+-            icon: Icons.flashlight_on_rounded,
+-            iconScale: 1.35,
+-            value: sliderValue,
+-            trackColor: context.shellColors.brightnessTrack,
+-            onChanged: controller.setLevel,
+-            onChangeEnd: controller.commitLevel,
++  Widget build(BuildContext context) => ShadeDialogFrame(
++    height: 478,
++    builder: (context, constraints) {
++      final view = MediaQuery.sizeOf(context);
++      final grid = QuickSettingsGridMetrics.forWidth(
++        constraints.maxWidth,
++        view.width > view.height ? ShadeReferenceGeometry.landscapeGrowth : 1,
++      );
++      return QuickTileDialogGrid(
++        geometry: grid,
++        // With the keyboard up the dialog is lower than its contents.
++        child: SingleChildScrollView(child: _FlashlightControls(grid: grid)),
++      );
++    },
++  );
++}
++
++class _FlashlightControls extends ConsumerStatefulWidget {
++  const _FlashlightControls({required this.grid});
++
++  final QuickTileGridGeometry grid;
++
++  @override
++  ConsumerState<_FlashlightControls> createState() =>
++      _FlashlightControlsState();
++}
++
++class _FlashlightControlsState extends ConsumerState<_FlashlightControls> {
++  final TextEditingController _text = TextEditingController();
++  final FocusNode _focus = FocusNode();
++
++  @override
++  void initState() {
++    super.initState();
++    final signal = ref.read(flashSignalProvider);
++    if (signal?.kind == FlashSignalKind.message) _text.text = signal!.text;
++    _text.addListener(_changed);
++    _focus.addListener(_changed);
++  }
++
++  @override
++  void dispose() {
++    _text.dispose();
++    _focus.dispose();
++    super.dispose();
++  }
++
++  void _changed() => setState(() {});
++
++  void _setLevel(double value, {bool commit = false}) {
++    ref.read(flashSignalProvider.notifier).stop(restore: false);
++    final light = ref.read(flashlightProvider.notifier);
++    commit ? light.commitLevel(value) : light.setLevel(value);
++  }
++
++  void _send() {
++    final signals = ref.read(flashSignalProvider.notifier);
++    if (ref.read(flashSignalProvider)?.kind == FlashSignalKind.message) {
++      return signals.stop();
++    }
++    _focus.unfocus();
++    signals.start(FlashSignalKind.message, text: _text.text.trim());
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final grid = widget.grid;
++    final light = ref.watch(flashlightProvider);
++    final signal = ref.watch(flashSignalProvider);
++    final signals = ref.read(flashSignalProvider.notifier);
++    final gap = SizedBox(height: grid.gutter, width: grid.gutter);
++    final steady = light.on && signal == null;
++
++    Widget preset(String title, IconData icon, double level) => SizedBox(
++      height: grid.capsule,
++      child: QuickTile(
++        wide: true,
++        icon: icon,
++        title: title,
++        subtitle: '${(level * 100).round()}%',
++        active: steady && (light.level - level).abs() < 0.02,
++        onTap: () => _setLevel(level, commit: true),
++      ),
++    );
++
++    Widget sending(String title, IconData icon, FlashSignalKind kind) =>
++        Expanded(
++          child: SizedBox(
++            height: grid.capsule,
++            child: QuickTile(
++              wide: true,
++              icon: signal?.kind == kind ? Icons.stop_rounded : icon,
++              title: title,
++              subtitle: signal?.kind == kind ? 'Tap to stop' : null,
++              active: signal?.kind == kind,
++              onTap: () => signals.toggle(kind),
++            ),
++          ),
++        );
++
++    return Column(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: [
++        const Padding(
++          padding: EdgeInsetsDirectional.fromSTEB(8, 2, 8, 0),
++          child: SizedBox(
++            height: 40,
++            child: Align(
++              alignment: AlignmentDirectional.centerStart,
++              child: ShadeDialogTitle('Flashlight'),
++            ),
+           ),
+         ),
++        gap,
++        SizedBox(
++          height: grid.capsule * 3 + grid.gutter * 2,
++          child: Row(
++            crossAxisAlignment: CrossAxisAlignment.stretch,
++            children: [
++              SizedBox(
++                width: grid.pitch,
++                child: LiquidRangeBar(
++                  iconScale: ShadeReferenceGeometry.tileIconScaleOf(context),
++                  icon: Icons.flashlight_on_rounded,
++                  value: flashlightBarValue(light, signal),
++                  trackColor: context.shellColors.brightnessTrack,
++                  onChanged: _setLevel,
++                  onChangeEnd: (value) => _setLevel(value, commit: true),
++                ),
++              ),
++              gap,
++              Expanded(
++                child: Column(
++                  children: [
++                    preset('Full', Icons.brightness_high_rounded, 1),
++                    gap,
++                    preset('Half', Icons.brightness_medium_rounded, 0.5),
++                    gap,
++                    preset('Low', Icons.brightness_low_rounded, 0.05),
++                  ],
++                ),
++              ),
++            ],
++          ),
++        ),
++        SizedBox(height: grid.gutter * 2),
++        Row(
++          children: [
++            sending('SOS', Icons.sos_rounded, FlashSignalKind.sos),
++            gap,
++            sending('Beacon', Icons.wb_twilight_rounded, FlashSignalKind.beacon),
++          ],
++        ),
++        SizedBox(height: grid.gutter * 2),
++        Row(
++          children: [
++            Expanded(child: _field(context)),
++            gap,
++            SizedBox(
++              width: grid.capsule,
++              height: grid.capsule,
++              child: QuickTile(
++                icon: signal?.kind == FlashSignalKind.message
++                    ? Icons.stop_rounded
++                    : Icons.send_rounded,
++                title: signal?.kind == FlashSignalKind.message
++                    ? 'Stop sending'
++                    : 'Send as Morse code',
++                active: signal?.kind == FlashSignalKind.message,
++                enabled: morseSteps(_text.text).isNotEmpty,
++                onTap: _send,
++              ),
++            ),
++          ],
++        ),
++        SizedBox(
++          height: 44,
++          child: Center(child: _code(context, signal)),
++        ),
++      ],
++    );
++  }
++
++  Widget _field(BuildContext context) {
++    final theme = context.shellTheme;
++    final colors = context.shellColors;
++    final style = theme.text.base.copyWith(fontSize: 18);
++    return Semantics(
++      textField: true,
++      label: 'Text to flash as Morse code',
++      child: Container(
++        height: widget.grid.capsule,
++        alignment: AlignmentDirectional.centerStart,
++        padding: const EdgeInsets.symmetric(horizontal: 14),
++        decoration: BoxDecoration(
++          color: theme.cardColor(colors.panelBackground),
++          borderRadius: theme.borderRadius(ShadeReferenceGeometry.cardRadius),
++          border: Border.all(
++            color: _focus.hasFocus ? theme.accent : colors.hairline,
++          ),
++        ),
++        child: Stack(
++          alignment: AlignmentDirectional.centerStart,
++          children: [
++            if (_text.text.isEmpty)
++              ExcludeSemantics(
++                child: Text(
++                  'Text to flash',
++                  maxLines: 1,
++                  style: style.copyWith(color: colors.textTertiary),
++                ),
++              ),
++            KeyboardOnTap(
++              focusNode: _focus,
++              child: EditableText(
++                controller: _text,
++                focusNode: _focus,
++                inputFormatters: [LengthLimitingTextInputFormatter(80)],
++                textInputAction: TextInputAction.send,
++                onSubmitted: (_) => _send(),
++                style: style,
++                cursorColor: theme.accent,
++                backgroundCursorColor: colors.textSecondary,
++                selectionColor: theme.accentPalette.container,
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++
++  /// The letter being sent and its code.
++  Widget _code(BuildContext context, FlashSignal? signal) {
++    if (signal?.kind != FlashSignalKind.message) return const SizedBox.shrink();
++    final letter = signal!.text[signal.letter];
++    final code = morseOf(letter).replaceAll('.', '•').replaceAll('-', '—');
++    return Text(
++      '${letter.toUpperCase()}   ${code.split('').join(' ')}',
++      style: ShellText.base.copyWith(
++        fontSize: 20,
++        fontWeight: FontWeight.w600,
++        color: context.shellColors.panelText,
+       ),
+     );
+   }
+diff --git a/plugins/denial_desktop/lib/src/widgets/shade/liquid_range_bar.dart b/plugins/denial_desktop/lib/src/widgets/shade/liquid_range_bar.dart
+index 82d1ec5..f3aaaae 100644
+--- a/plugins/denial_desktop/lib/src/widgets/shade/liquid_range_bar.dart
++++ b/plugins/denial_desktop/lib/src/widgets/shade/liquid_range_bar.dart
+@@ -36,6 +36,7 @@ class LiquidRangeBar extends StatefulWidget {
+     required this.onChangeEnd,
+     this.onChangeStart,
+     this.onLongPress,
++    this.onIconTap,
+     this.iconScale = 1,
+     this.valueText,
+   });
+@@ -47,6 +48,10 @@ class LiquidRangeBar extends StatefulWidget {
+   final ValueChanged<double> onChangeEnd;
+   final VoidCallback? onChangeStart;
+   final VoidCallback? onLongPress;
++
++  /// A tap on the icon at the foot of the bar, where given; without it the
++  /// tap pours the level there like anywhere else.
++  final VoidCallback? onIconTap;
+   final double iconScale;
+ 
+   /// What a level reads as to a screen reader; a percentage without it.
+@@ -66,6 +71,9 @@ class _LiquidRangeBarState extends State<LiquidRangeBar>
+   /// Rubber reach inside the grid, where the gutter is narrow.
+   static const double _reach = 12;
+ 
++  /// How far up from the foot of the bar a tap means its icon.
++  static const double _iconReach = 48;
++
+   late final _LiquidBarMotion _motion = _LiquidBarMotion(
+     this,
+     widget.value ?? 0,
+@@ -135,6 +143,10 @@ class _LiquidRangeBarState extends State<LiquidRangeBar>
+ 
+   void _tapped(TapUpDetails details, double height) {
+     if (height <= 0) return;
++    if (widget.onIconTap case final tap?
++        when details.localPosition.dy > height - _iconReach) {
++      return tap();
++    }
+     final value = (1 - details.localPosition.dy / height)
+         .clamp(0.0, 1.0)
+         .toDouble();
+diff --git a/plugins/denial_desktop/lib/src/widgets/shade/mobile_notification_history.dart b/plugins/denial_desktop/lib/src/widgets/shade/mobile_notification_history.dart
+index 05c58f7..ad0264f 100644
+--- a/plugins/denial_desktop/lib/src/widgets/shade/mobile_notification_history.dart
++++ b/plugins/denial_desktop/lib/src/widgets/shade/mobile_notification_history.dart
+@@ -16,6 +16,7 @@ import 'package:denial_flutter_sdk/rendering.dart'
+ import 'package:denial_flutter_sdk/shell_theme.dart';
+ import 'package:denial_flutter_sdk/tokens.dart' show ShellText;
+ 
++import '../../desktop/settings_application.dart' show openNotices;
+ import '../notification_banner.dart';
+ import '../notification_rows.dart';
+ import '../mobile_ui_metrics.dart';
+@@ -313,7 +314,7 @@ class _MobileNotificationHistoryState
+                   );
+                 },
+                 childCount:
+-                    first + rows.length + (rows.isNotEmpty && !locked ? 1 : 0),
++                    first + rows.length + (locked ? 0 : 1),
+                 findChildIndexCallback: (key) =>
+                     key is ValueKey && indices.containsKey(key.value)
+                     ? indices[key.value]
+@@ -654,11 +655,22 @@ class ClearNotificationHistoryButton extends LiveGatedConsumerWidget {
+     final locked = ref.watch(
+       referenceShellProvider.select((s) => s.lockLayerVisible),
+     );
+-    if (!canClear || locked) return const SizedBox.shrink();
+-    return _HistoryButton(
+-      label: context.l10n.notificationsClearAll,
+-      icon: Icons.clear_all_rounded,
+-      onPressed: ref.read(desktopNotificationsProvider.notifier).clearAll,
++    if (locked) return const SizedBox.shrink();
++    return Row(
++      mainAxisSize: MainAxisSize.min,
++      children: [
++        _HistoryButton(
++          label: 'History',
++          icon: Icons.history_rounded,
++          onPressed: () => openNotices(ref),
++        ),
++        if (canClear)
++          _HistoryButton(
++            label: context.l10n.notificationsClearAll,
++            icon: Icons.clear_all_rounded,
++            onPressed: ref.read(desktopNotificationsProvider.notifier).clearAll,
++          ),
++      ],
+     );
+   }
+ }
 diff --git a/plugins/denial_desktop/lib/src/widgets/shade/quick_settings_panel.dart b/plugins/denial_desktop/lib/src/widgets/shade/quick_settings_panel.dart
-index eac1f26..ae6fa22 100644
+index eac1f26..08f10e1 100644
 --- a/plugins/denial_desktop/lib/src/widgets/shade/quick_settings_panel.dart
 +++ b/plugins/denial_desktop/lib/src/widgets/shade/quick_settings_panel.dart
-@@ -18,6 +18,7 @@ import 'package:denial_flutter_sdk/state.dart';
+@@ -16,8 +16,10 @@ import 'package:denial_flutter_sdk/settings.dart';
+ import 'package:denial_flutter_sdk/state.dart';
+ 
  import '../../features/default_shell/panel_composition.dart';
++import '../../state/flash_signal.dart';
  import '../../state/mobile_quick_tile_edit.dart';
  import '../../state/mobile_quick_tile_layout.dart';
 +import '../../state/phone_stats.dart';
  import '../../state/phone_triggers.dart';
  import '../../state/quick_settings.dart';
  import '../../state/reference_shell_presentation.dart';
-@@ -1202,6 +1203,13 @@ class _QuickSettingsTilesSection extends LiveGatedConsumerWidget {
+@@ -1197,11 +1199,18 @@ class _QuickSettingsTilesSection extends LiveGatedConsumerWidget {
+       addItem(
+         const QuickSettingsGridItem(
+           id: MobileQuickTileIds.flashlight,
+-          span: QuickTileSpan.square,
+-          child: _FlashlightQuickTile(),
++          span: QuickTileSpan.tall,
++          child: _FlashlightRangeBar(),
          ),
        );
      }
@@ -6667,7 +8276,7 @@ index eac1f26..ae6fa22 100644
      for (final tile in pluginTiles) {
        if (tile.watch(context, ref) case final state?) {
          addItem(
-@@ -1484,6 +1492,22 @@ class _NightLightQuickTile extends LiveGatedConsumerWidget {
+@@ -1484,6 +1493,22 @@ class _NightLightQuickTile extends LiveGatedConsumerWidget {
    }
  }
  
@@ -6690,3 +8299,59 @@ index eac1f26..ae6fa22 100644
  class _TriggerPointsQuickTile extends LiveGatedConsumerWidget {
    const _TriggerPointsQuickTile();
  
+@@ -1615,28 +1640,27 @@ class _AirplaneModeQuickTile extends LiveGatedConsumerWidget {
+   }
+ }
+ 
+-class _FlashlightQuickTile extends LiveGatedConsumerWidget {
+-  const _FlashlightQuickTile();
++/// The flashlight as a slider: off at the bottom. A tap on its icon turns it
++/// on and off at the last level, holding it opens presets and signals.
++class _FlashlightRangeBar extends LiveGatedConsumerWidget {
++  const _FlashlightRangeBar();
+ 
+   @override
+   Widget buildLive(BuildContext context, WidgetRef ref) {
+-    final flashlight = ref.watch(
+-      flashlightProvider.select(
+-        (state) => (
+-          on: state.on,
+-          percent: state.on ? (state.level * 100).round().clamp(1, 100) : 0,
+-        ),
+-      ),
+-    );
+-    final l10n = context.l10n;
+-    return QuickTile(
+-      icon: Icons.flashlight_on_rounded,
+-      title: 'Flashlight',
+-      subtitle: flashlight.on ? '${flashlight.percent}%' : l10n.commonOff,
+-      active: flashlight.on,
+-      onTap: () {
++    final light = ref.watch(flashlightProvider);
++    final signal = ref.watch(flashSignalProvider);
++    final controller = ref.read(flashlightProvider.notifier);
++    final signals = ref.read(flashSignalProvider.notifier);
++    return LiquidRangeBar(
++      iconScale: ShadeReferenceGeometry.tileIconScaleOf(context),
++      icon: signal == null
++          ? Icons.flashlight_on_rounded
++          : Icons.stop_circle_rounded,
++      value: flashlightBarValue(light, signal),
++      trackColor: context.shellColors.brightnessTrack,
++      onIconTap: () {
+         ref.read(hapticsServiceProvider).pulse();
+-        ref.read(flashlightProvider.notifier).toggle();
++        signal == null ? controller.toggle() : signals.stop();
+       },
+       onLongPress: () {
+         ref.read(hapticsServiceProvider).heavyClick();
+@@ -1648,6 +1672,9 @@ class _FlashlightQuickTile extends LiveGatedConsumerWidget {
+               builder: (_, _) => const FlashlightDetailSurface(),
+             );
+       },
++      onChangeStart: () => signals.stop(restore: false),
++      onChanged: controller.setLevel,
++      onChangeEnd: controller.commitLevel,
+     );
+   }
+ }

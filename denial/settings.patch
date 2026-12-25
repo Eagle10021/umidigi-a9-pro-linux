@@ -1,5 +1,5 @@
 diff --git a/apps/settings/src/catalog.rs b/apps/settings/src/catalog.rs
-index dc4aac5..1b13ff5 100644
+index dc4aac5..340ce08 100644
 --- a/apps/settings/src/catalog.rs
 +++ b/apps/settings/src/catalog.rs
 @@ -39,6 +39,14 @@ pub enum Content {
@@ -52,6 +52,15 @@ index dc4aac5..1b13ff5 100644
              Page {
                  id: "security",
                  title: "Lock screen and security",
+@@ -1088,7 +1117,7 @@ pub static GROUPS: &[Group] = &[
+                             item(
+                                 "security.lock",
+                                 "Screen lock",
+-                                Kind::Choice(&["PIN", "Password"], 1),
++                                Kind::Choice(&["PIN", "Password", "Swipe, no password"], 1),
+                             )
+                             .icon(Icon::Lock)
+                             .from(Source::Own),
 @@ -1498,6 +1527,9 @@ pub fn shown(page: &Page) -> bool {
          Content::Monitor(_) => MONITOR.load(Ordering::Relaxed),
          Content::Plugins => crate::plugins::available(),
@@ -72,6 +81,40 @@ index dc4aac5..1b13ff5 100644
              | Content::Lights
              | Content::Color
              | Content::Input
+diff --git a/apps/settings/src/lock.rs b/apps/settings/src/lock.rs
+index b5d20a4..03c98e2 100644
+--- a/apps/settings/src/lock.rs
++++ b/apps/settings/src/lock.rs
+@@ -157,6 +157,29 @@ pub fn status() -> Option<Status> {
+     })
+ }
+ 
++/// The marker deniald reads: with it the lock screen opens with a swipe. The
++/// PIN and the password stay as they are for when it goes away again.
++fn swipe_marker() -> Option<std::path::PathBuf> {
++    let base = std::env::var_os("XDG_CONFIG_HOME")
++        .filter(|value| !value.is_empty())
++        .map(std::path::PathBuf::from)
++        .or_else(|| std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".config")))?;
++    Some(base.join("denial/open-with-a-swipe"))
++}
++
++pub fn opens_with_a_swipe() -> bool {
++    swipe_marker().is_some_and(|marker| marker.exists())
++}
++
++pub fn open_with_a_swipe(chosen: bool) {
++    let Some(marker) = swipe_marker() else { return };
++    let _ = if chosen {
++        std::fs::write(marker, "")
++    } else {
++        std::fs::remove_file(marker)
++    };
++}
++
+ /// The PIN's length, 0 when the lock screen asks for the password; None
+ /// when the helper does not answer.
+ pub fn pin_length() -> Option<u32> {
 diff --git a/apps/settings/src/main.rs b/apps/settings/src/main.rs
 index 48813ce..6646e29 100644
 --- a/apps/settings/src/main.rs
@@ -395,10 +438,10 @@ index 0000000..5000e28
 +}
 diff --git a/apps/settings/src/phone_power.rs b/apps/settings/src/phone_power.rs
 new file mode 100644
-index 0000000..359e8d6
+index 0000000..210b89d
 --- /dev/null
 +++ b/apps/settings/src/phone_power.rs
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,91 @@
 +//! Deep sleep, fast charging and the charge limit of this phone. Its own
 +//! helper `phone-power` keeps and applies them; it is missing elsewhere, and
 +//! then the Battery page has none of this.
@@ -418,6 +461,10 @@ index 0000000..359e8d6
 +    pub fast_charge: bool,
 +    /// Percent, 0 for none.
 +    pub limit: u64,
++    /// The shell shows how full the battery is when a charger is plugged in.
++    pub animation: bool,
++    /// The small triangle on the always-on display while the cable is in.
++    pub mark: bool,
 +    /// What it takes from the cable at most right now.
 +    pub input_ma: u64,
 +}
@@ -453,12 +500,37 @@ index 0000000..359e8d6
 +        check: number("check"),
 +        fast_charge: flag("fast_charge"),
 +        limit: number("limit"),
++        animation: !marker("no-charging-animation").is_some_and(|marker| marker.exists()),
++        mark: !marker("no-charging-mark").is_some_and(|marker| marker.exists()),
 +        input_ma: number("input_ma"),
 +    })
 +}
 +
++/// A file that turns something about charging off in the shell.
++fn marker(name: &str) -> Option<std::path::PathBuf> {
++    let base = std::env::var_os("XDG_CONFIG_HOME")
++        .filter(|value| !value.is_empty())
++        .map(std::path::PathBuf::from)
++        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".config")))?;
++    Some(base.join("denial").join(name))
++}
++
 +/// Changes one and reads them all again. Blocks for a moment.
 +pub fn set(key: &str, value: &str) -> Result<Option<PhonePower>, String> {
++    let file = match key {
++        "animation" => Some("no-charging-animation"),
++        "mark" => Some("no-charging-mark"),
++        _ => None,
++    };
++    if let Some(file) = file {
++        let marker = marker(file).ok_or("no settings folder")?;
++        let changed = if value == "on" {
++            std::fs::remove_file(marker)
++        } else {
++            std::fs::write(marker, "")
++        };
++        return changed.map(|()| read()).map_err(|error| error.to_string());
++    }
 +    run(&["set", key, value]).map(|_| read())
 +}
 diff --git a/apps/settings/src/phone_usb.rs b/apps/settings/src/phone_usb.rs
@@ -653,6 +725,64 @@ index a81f00b..973d3ce 100644
                  Content::Lights => self.lights_page(layer, cx),
                  Content::Color => self.color_page(layer, cx),
                  Content::Display => self.display_page(layer, cx),
+diff --git a/apps/settings/src/settings/bound.rs b/apps/settings/src/settings/bound.rs
+index b09c157..d9432dc 100644
+--- a/apps/settings/src/settings/bound.rs
++++ b/apps/settings/src/settings/bound.rs
+@@ -197,6 +197,7 @@ impl Settings {
+ 
+     fn own_picked(&self, item: &Item) -> Option<usize> {
+         match item.key {
++            "security.lock" if lock::opens_with_a_swipe() => Some(2),
+             "security.lock" => self
+                 .lock
+                 .pin_length
+@@ -244,7 +245,9 @@ impl Settings {
+         }
+         if item.key == "security.fingerprint" {
+             return match self.fingers.enrolled.as_ref().map(Vec::len) {
+-                _ if self.lock.pin_length == Some(0) => "Needs a PIN".into(),
++                _ if self.lock.pin_length == Some(0) || lock::opens_with_a_swipe() => {
++                    "Needs a PIN".into()
++                }
+                 _ if !self.on(&catalog::FINGERPRINT_UNLOCK) => "Off".into(),
+                 None => "No reader".into(),
+                 Some(0) => "No fingers".into(),
+@@ -396,13 +399,33 @@ impl Settings {
+                 cx.notify();
+             }
+             Source::Own => match item.key {
++                "security.lock" if option == 2 => {
++                    lock::open_with_a_swipe(true);
++                    cx.notify();
++                }
++                "security.lock"
++                    if option == 0
++                        && lock::opens_with_a_swipe()
++                        && self.lock.pin_length.unwrap_or(0) > 0 =>
++                {
++                    lock::open_with_a_swipe(false);
++                    cx.notify();
++                }
+                 "security.lock" if option == 0 && self.lock.pin_length.unwrap_or(0) > 0 => {
+                     self.ask_change_pin(None, window, cx)
+                 }
+-                "security.lock" if option == 0 => self.ask_lock_pin(None, false, window, cx),
++                "security.lock" if option == 0 => {
++                    lock::open_with_a_swipe(false);
++                    self.ask_lock_pin(None, false, window, cx)
++                }
+                 "security.lock" if self.lock.pin_length.unwrap_or(0) > 0 => {
++                    lock::open_with_a_swipe(false);
+                     self.ask_clear_pin(None, window, cx)
+                 }
++                "security.lock" => {
++                    lock::open_with_a_swipe(false);
++                    cx.notify();
++                }
+                 "security.after" => {
+                     let seconds = LOCK_DELAYS.get(option).map(|&(_, seconds)| seconds);
+                     self.change(
 diff --git a/apps/settings/src/settings/home.rs b/apps/settings/src/settings/home.rs
 index 70f5d46..3fa24a7 100644
 --- a/apps/settings/src/settings/home.rs
@@ -1150,10 +1280,10 @@ index 0000000..edb06a8
 +}
 diff --git a/apps/settings/src/settings/phone_power.rs b/apps/settings/src/settings/phone_power.rs
 new file mode 100644
-index 0000000..909d6f0
+index 0000000..33d6348
 --- /dev/null
 +++ b/apps/settings/src/settings/phone_power.rs
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,230 @@
 +//! The Battery page's cards for what this phone's own driver and sleep
 +//! service do: deep sleep, fast charging, and the charge limit.
 +
@@ -1271,7 +1401,36 @@ index 0000000..909d6f0
 +                "Stops charging early, which is easier on the battery. The phone keeps running from the cable.",
 +            ))
 +            .child(self.phone_power_choice(&LIMIT_NAMES, &LIMITS, picked, "limit", live, cx));
-+        vec![sleep, charging, limit]
++        let shown = phone.animation;
++        let row = self
++            .row(
++                "charging-animation",
++                None,
++                "When you plug it in",
++                Some("Lights the screen and shows for two seconds how full the battery is.".into()),
++                (false, false),
++            )
++            .child(self.toggle(shown));
++        let animation = self.labelled("Charging animation").child(self.live(
++            row,
++            live,
++            cx,
++            move |this, _, cx| this.set_phone_power("animation", on_off(!shown), cx),
++        ));
++        let kept = phone.mark;
++        let row = self
++            .row(
++                "charging-mark",
++                None,
++                "While it charges",
++                Some("Keeps a small triangle with the level on the always-on display.".into()),
++                (false, true),
++            )
++            .child(self.toggle(kept));
++        let animation = animation.child(self.live(row, live, cx, move |this, _, cx| {
++            this.set_phone_power("mark", on_off(!kept), cx)
++        }));
++        vec![sleep, charging, limit, animation]
 +    }
 +
 +    /// A line of text above a choice.
@@ -1318,6 +1477,7 @@ index 0000000..909d6f0
 +                    phone.crashed = false;
 +                }
 +                "fast_charge" => phone.fast_charge = value == "on",
++                "animation" => phone.animation = value == "on",
 +                "limit" => phone.limit = value.parse().unwrap_or(0),
 +                "check" => phone.check = value.parse().unwrap_or(0),
 +                _ => {}
@@ -1577,10 +1737,20 @@ index 0000000..dd9ce8f
 +    if on { "on" } else { "off" }.to_owned()
 +}
 diff --git a/apps/settings/src/settings/power.rs b/apps/settings/src/settings/power.rs
-index ce86ec3..139f092 100644
+index ce86ec3..3f44475 100644
 --- a/apps/settings/src/settings/power.rs
 +++ b/apps/settings/src/settings/power.rs
-@@ -95,6 +95,7 @@ impl Settings {
+@@ -78,7 +78,8 @@ impl Settings {
+         if let Some(celsius) = battery.temperature {
+             details.push(("Temperature", format!("{celsius:.1} °C")));
+         }
+-        if battery.power > 0.0 {
++        // Zero stays a row too: held at the charge limit it comes and goes, and the page would jump under the finger.
++        if battery.power >= 0.0 {
+             let title = match battery.charge {
+                 Charge::Charging => "Charging at",
+                 _ => "Using",
+@@ -95,6 +96,7 @@ impl Settings {
              );
          }
          parts.extend(self.charging_link(true, layer, cx));
@@ -1588,7 +1758,7 @@ index ce86ec3..139f092 100644
          parts
      }
  
-@@ -643,6 +644,11 @@ fn doing(battery: &Battery, plugged: bool) -> String {
+@@ -643,6 +645,11 @@ fn doing(battery: &Battery, plugged: bool) -> String {
          (Charge::Charging, None) => tr("Charging").to_owned(),
          (Charge::Full, _) if plugged => tr("Fully charged").to_owned(),
          (Charge::Held, _) => tr("Plugged in, not charging").to_owned(),

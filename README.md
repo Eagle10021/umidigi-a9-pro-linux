@@ -1,14 +1,18 @@
-<img src="docs/look/header.svg" width="100%" alt="Linux on the UMIDIGI A9 Pro">
+<img src="docs/look/hero.webp" width="100%" alt="Linux on the UMIDIGI A9 Pro: the lock screen, the home screen and the app Unseen on three phones">
 
-<img src="screenshots/start.webp" align="right" width="270" alt="The phone starting: a triangle of map lines appears, then opens onto the home screen">
+<p align="center">
+<b><a href="docs/install.md">Install</a></b> &nbsp;&nbsp; <b><a href="docs/using.md">Using it</a></b> &nbsp;&nbsp; <b><a href="docs/apps.md">Apps</a></b> &nbsp;&nbsp; <b><a href="docs/rescue.md">Rescue</a></b> &nbsp;&nbsp; <b><a href="docs/how-it-works.md">How it works</a></b> &nbsp;&nbsp; <b><a href="docs/findings.md">Findings</a></b> &nbsp;&nbsp; <b><a href="CHANGELOG.md">Changelog</a></b>
+</p>
 
-An ordinary Linux computer that happens to be a phone. It runs mainline Linux 7.3 and Debian 13, with [Denial](https://github.com/denialwm/denial) as its interface. There is no Android underneath and no container: press the power button, and Linux starts from the phone's own storage.
+<img src="screenshots/start.webp" align="right" width="250" alt="The phone starting: a triangle of map lines appears, then opens onto the home screen">
+
+An ordinary Linux computer that happens to be a phone. It runs mainline Linux 7.3 and Debian 13, with [Denial](https://github.com/denialwm/denial) as its interface.
+
+There is no Android underneath and no container. Press the power button, and Linux starts from the phone's own storage, in about 30 seconds.
 
 You can try it from an SD card first and keep Android as it is.
 
-**On the right** is the real phone starting, filmed with another one. The animation begins about a second into the kernel, and its triangle becomes a window onto your home screen.
-
-**[Install](docs/install.md)** &nbsp;/&nbsp; **[Hardware](docs/hardware.md)** &nbsp;/&nbsp; **[Findings](docs/findings.md)** &nbsp;/&nbsp; **[Changelog](CHANGELOG.md)** &nbsp;/&nbsp; **[Denial](docs/denial.md)** &nbsp;/&nbsp; **[Your phone's name](docs/name.md)**
+**On the right** is the real phone starting, filmed with another one. The triangle of the animation becomes a window onto your home screen.
 
 > [!WARNING]
 > **This has run on exactly one phone.** The A9 Pro was sold with different boards, screens and memory sizes. Yours has to say `g2029upt_v1_gi_ym_a9pro64_r`; the tools stop if it does not.
@@ -17,57 +21,79 @@ You can try it from an SD card first and keep Android as it is.
 
 <br clear="right">
 
-## A look around
+## Every day
 
-<p align="center">
-<img src="screenshots/lock.webp" width="24%" alt="Lock screen">
-<img src="screenshots/home.webp" width="24%" alt="Home screen">
-<img src="screenshots/apps.webp" width="24%" alt="App drawer">
-<img src="screenshots/quick-settings.webp" width="24%" alt="Quick settings">
-</p>
-<p align="center">
-<img src="screenshots/store.webp" width="24%" alt="Store">
-<img src="screenshots/keyboard.webp" width="24%" alt="Keyboard">
-<img src="screenshots/clock-editor.webp" width="24%" alt="Arranging the lock screen clock">
-<img src="screenshots/settings-usb.webp" width="24%" alt="USB page in Settings">
-</p>
+<table>
+<tr>
+<td width="25%"><img src="screenshots/lock.webp" alt="Lock screen"></td>
+<td width="25%"><img src="screenshots/apps.webp" alt="All apps"></td>
+<td width="25%"><img src="screenshots/quick-settings.webp" alt="Quick settings"></td>
+<td width="25%"><img src="screenshots/keyboard.webp" alt="Keyboard"></td>
+</tr>
+<tr valign="top">
+<td><b>Lock screen</b><br>Move the clock, change its font, size and colour. Unlock with a swipe, a PIN or a finger.</td>
+<td><b>Apps</b><br>Debian's own and those from Flathub, with icons drawn by a script in this repository.</td>
+<td><b>Quick settings</b><br>Brightness, sound and flashlight are sliders. Hold the flashlight for SOS and Morse code.</td>
+<td><b>Keyboard</b><br>Word suggestions, clipboard, symbols, terminal keys, and any picture behind it.</td>
+</tr>
+<tr>
+<td><img src="screenshots/charging.webp" alt="Charging animation"></td>
+<td><img src="screenshots/history.webp" alt="Notification history"></td>
+<td><img src="screenshots/store.webp" alt="Store"></td>
+<td><img src="screenshots/always-on.webp" alt="Always-on display"></td>
+</tr>
+<tr valign="top">
+<td><b>Charging</b><br>Plug in, and the triangle fills up. Also while the phone is switched off.</td>
+<td><b>History</b><br>Notifications you already swiped away, with search.</td>
+<td><b>Store</b><br>Shows what fits a phone, and updates apps and the system in one place.</td>
+<td><b>Always-on display</b><br>With your own pictures. A double tap wakes the phone.</td>
+</tr>
+</table>
 
-- **A store that fits.** It shows apps from Flathub that say they work on a phone. Search finds the rest.
-- **A lock screen of your own.** Move the clock, change its size, font and colour, and add pictures to the always-on display.
-- **A keyboard for a phone,** with symbols, a clipboard, word suggestions, and keys for the terminal.
-- **The sensor on the back as a touch pad.** Swipe for the next song, tap twice to pause, or choose something else.
-- **A say in what the cable does:** share files, share the internet, or only charge.
+## Made for this phone
+
+The A9 Pro has a thermometer on its back, an FM receiver and a fingerprint sensor that can be read like a camera. These apps use them. [More about each](docs/apps.md)
+
+<table>
+<tr>
+<td width="25%"><img src="screenshots/unseen.webp" alt="Unseen"></td>
+<td width="25%"><img src="screenshots/hotter.webp" alt="Hot and Cold"></td>
+<td width="25%"><img src="screenshots/sky.webp" alt="Sky"></td>
+<td width="25%"><img src="screenshots/radio.webp" alt="Radio"></td>
+</tr>
+<tr valign="top">
+<td><b>Unseen</b><br>Magnetism, Wi-Fi, light and Bluetooth around you, drawn as a landscape.</td>
+<td><b>Hot and Cold</b><br>Finds lost headphones or watches: the triangle fills as you come closer.</td>
+<td><b>Sky</b><br>The satellites above you, and which of them the phone hears.</td>
+<td><b>Radio</b><br>FM with a wheel to tune, station names, and the headphone cable as antenna.</td>
+</tr>
+</table>
+
+**Also there:** Ridges shows live what the fingerprint sensor sees. Heat Painter paints how warm a surface is. USB Shapes turns the phone into a keyboard with trackpad, a USB stick or MIDI pads for a computer.
+
+<sub>The names, stations, satellites and messages in these pictures are examples.</sub>
 
 ## What works
 
-| Part | State |
+| | |
 |:--|:--|
-| **Screen and graphics** | Drawn by the Mali-G72 at the panel's own 55.55 Hz |
-| **Processor** | All 8 cores, with speed control and a heat guard |
-| **Wi-Fi and Bluetooth** | 2.4 and 5 GHz. On the tested phone 2.4 GHz is steadier |
-| **Sound** | Speaker, earpiece, wired headphones, main microphone and vibration. The second microphone is faint, the microphone of a headset is untested |
-| **FM radio** | An app with a tuning wheel and station names. Wired headphones are the antenna; the sound can also go to the speaker |
-| **Sensors** | Light, motion, compass, and the thermometer on the back. The gyroscope is calculated, as it was in Android |
-| **Buttons and light** | The side button, and the power button pressed twice, do what you choose. Flashlight with brightness |
-| **Cameras** | The front one, with photos of 2156 x 2880, and a small one on the back with 1200 x 1600. Timer, and brightness by a tap. The app is part of this repository |
-| **Fingerprint sensor** | Unlocks the phone, with several fingers, and takes taps, holds and swipes. Convenient, but [less strict than Android's](docs/hardware.md#the-fingerprint-sensor). The Ridges app shows live what the sensor sees |
-| **Battery** | Level, charging, and a limit at 60 or 80 %. Fast charging is built but untested |
-| **Always-on display** | With your pictures, and a double tap to wake |
-| **USB** | Files, internet sharing, and root over the cable |
+| **Works** | Screen and graphics at the panel's own 55.55 Hz, touch, all 8 cores, Wi-Fi, Bluetooth, sound, vibration, FM radio, GPS, light and motion sensors, compass, thermometer, flashlight, fingerprint sensor, every button |
+| **Works in part** | Two of five cameras: the front one and a small one on the back, photos only. One of two microphones is loud enough. Docks and fast charging are built, but have not met a real dock or charger |
+| **Off until you switch it on** | Deep sleep. Tested for 16 minutes at a time, not for a whole night. Without it the dark phone draws about 270 mA, which empties the battery in well under a day |
+| **Does not work** | Calls, SMS and mobile data, and nobody is working on them. The other three cameras |
 
-**Not finished**
+Every chip, its driver and the known problems are in the [hardware notes](docs/hardware.md). How far this hardware goes, and how that was measured, is in the [findings](docs/findings.md).
 
-- **Deep sleep** works, but has only been tested for up to 16 minutes at a time, so it is off until you switch it on in Settings. Without it the phone draws about 270 mA with the screen dark, which empties the battery in well under a day.
-- **GPS** does not work yet.
-- **The other three cameras** on the back do not work. The main and ultrawide ones are broken on the tested phone, and the second small one does not answer.
-- **Videos** cannot be recorded, only photos.
-- **Calls, SMS and mobile data** do not work, and nobody is working on them.
+## Hard to break
 
-The [hardware notes](docs/hardware.md) list every chip, its driver, the known problems, and what cost the most time to find out.
+The phone looks after its own way back:
 
-## Findings and limits
+- **A rescue card.** An SD card with the system starts the phone if its own is missing, damaged or can no longer be written. Hold volume down while starting to choose the card yourself. An ordinary card is simply storage.
+- **Two starting places.** The recovery partition holds a second copy that starts from the card.
+- **Three places, no more.** Linux itself refuses to write anywhere on the phone's storage but `boot`, `recovery` and `userdata`. The place with the phone's IMEI is out of reach.
+- **An emulator** starts the same image on your computer, so you can watch a change before the phone sees it.
 
-How far this hardware goes, and how that was measured, is in the [findings](docs/findings.md): what holds the graphics chip at 698 MHz, how fast the screen, memory and processor run, and what uses the battery.
+[Rescue and backups](docs/rescue.md)
 
 ## Getting started
 
@@ -75,19 +101,25 @@ How far this hardware goes, and how that was measured, is in the [findings](docs
 2. **Try it from an SD card.** That changes only the recovery partition, and Android keeps working.
 3. **Move it to the phone's own storage** later, if you like it. That erases Android.
 
-The ready-made kernel is on the [releases page](../../releases). Everything else is built on your computer, because it needs firmware and calibration from your own phone.
+There is a ready-made kernel on the [releases page](../../releases). Everything else is built on your computer, because it needs firmware and calibration from your own phone.
 
-## What is where
+<details>
+<summary><b>What is where</b></summary>
+<br>
 
 | Folder | What is in it |
 |:--|:--|
-| [`kernel/`](kernel) | Changes to Linux, the description of the hardware, and drivers for sound, battery, idle and sleep |
+| [`docs/`](docs) | All documents, and the scripts that draw their pictures |
+| [`kernel/`](kernel) | Changes to Linux, the description of the hardware, and drivers for sound, battery, GPS, idle and sleep |
 | [`boot/`](boot) | The first program that runs, the start animation, and the tools that make the images |
-| [`system/`](system) | The phone's own services and settings: USB, side button, fingerprint sensor, thermometer, store |
+| [`system/`](system) | The phone's own services, apps and settings |
 | [`denial/`](denial) | Changes to Denial, its Settings and its app store, as patches |
-| [`apps/`](apps) | The always-on display pictures, and the icons |
+| [`apps/`](apps) | The parts of the apps that have to be compiled, and the icons |
+| [`graphics/`](graphics) | A newer graphics driver with one fix |
 | [`rootfs/`](rootfs) | Builds the Debian system and moves it onto the phone |
-| [`tools/`](tools) | Backup, writing the recovery, and reaching the phone |
+| [`tools/`](tools) | Backup, writing the recovery, reaching the phone, and the emulator |
+
+</details>
 
 ## Credits and licence
 
@@ -95,6 +127,6 @@ This stands on other people's work, above all [Denial](https://github.com/denial
 
 Kernel parts and the files here are GPL-2.0, unless a file says otherwise. The patches in `denial/` are GPL-3.0-or-later, like the programs they change.
 
-Made with the help of an LLM and tested by hand on the real phone. No picture here comes from an LLM: the header and icons are drawn by the scripts in this repository, and the wallpaper is Claude Monet's *Spring Flowers* (1864). The phone in the film is called Estella, a name I gave it.
+Made with the help of an LLM and tested by hand on the real phone. No picture here comes from an LLM: the drawings and icons are made by the scripts in this repository, and the wallpaper is Claude Monet's *Spring Flowers* (1864). The phone in the film is called Estella, a name I gave it. The look of the triangle, the icons and the apps is inspired by the interface of *Arknights: Endfield*.
 
 Not connected with UMIDIGI, MediaTek, Denial, Hypergryph, Gryphline or any other company or project named here.

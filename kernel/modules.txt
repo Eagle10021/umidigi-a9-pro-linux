@@ -1,5 +1,7 @@
 a9-battery
+a9_gps
 a9-idle
+a9-poweroff
 a9-sleep
 a9-sound
 a9-unused-power
@@ -18,6 +20,7 @@ gc2375
 hci_stp
 hidp
 imx576
+imx616
 inv-icm42600
 inv-icm42600-i2c
 inv_sensors_timestamp
@@ -42,6 +45,8 @@ st_accel
 st_accel_i2c
 stk3310
 tcpci_mt6370
+usb_f_hid
+usb_f_midi
 v4l2-cci
 videobuf2-common
 videobuf2-dma-contig

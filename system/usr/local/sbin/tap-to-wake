@@ -3,16 +3,20 @@
 On the charger the always-on display stays lit and a double tap wakes the phone. With the always-on display switched off
 in Settings, a double tap always wakes. Sleeps until the glass is touched or the charger changes.
 
+A cable put into the dark phone lights the screen for the charging animation, then it goes dark again, unless somebody
+touched or unlocked it meanwhile. /run/charger/plugged tells the shell at once whether the cable is in.
+
 Nothing happens while something is close to the front of the phone, such as in a pocket. Off: systemctl disable --now tap-to-wake"""
-import fcntl, os, pathlib, select, socket, struct, time
+import fcntl, os, pathlib, select, socket, struct, subprocess, time
 TOUCH, EVENT = "/dev/input/by-path/platform-11007000.i2c-event", struct.Struct("llHHi")
 SHORT, PAUSE, STILL, NEAR = 0.3, 0.4, 70, 180            # seconds, seconds, dots a finger may move, dots between the taps
+GLANCE, QUIET = 4.2, 30                                  # seconds the charging animation gets, and before it wakes the screen again
 SHOW = 5                                                 # seconds the always-on display stays
 COVERED = 1000                                           # proximity reading above which the front is covered
 screen = next(pathlib.Path("/sys/class/drm").glob("card0-*/dpms"))
 close = next((d / "in_proximity_raw" for d in pathlib.Path("/sys/bus/iio/devices").glob("iio:device*") if (d / "name").read_text().strip() == "stk3310"), None)
 keys = os.open("/dev/uinput", os.O_WRONLY)
-for code, value in ((0x40045564, 1), (0x40045565, 143)): fcntl.ioctl(keys, code, value)          # KEY_WAKEUP
+for code, value in ((0x40045564, 1), (0x40045565, 143), (0x40045565, 116)): fcntl.ioctl(keys, code, value)          # KEY_WAKEUP, KEY_POWER
 os.write(keys, struct.pack("<80sHHHHi", b"double tap", 6, 1, 1, 1, 0) + bytes(4 * 64 * 4)); fcntl.ioctl(keys, 0x5501)
 touch = os.open(TOUCH, os.O_RDONLY)
 kept, light = (pathlib.Path("/sys/module/simpledrm/parameters") / n for n in ("ambient", "ambient_light"))
@@ -32,26 +36,68 @@ def charging(): return plug.read_text().strip() == "1"
 def always_on(): return kept.read_text().strip() == "Y"
 
 
+def press(key):
+    for v in (1, 0): os.write(keys, EVENT.pack(0, 0, 1, key, v) + EVENT.pack(0, 0, 0, 0, 0)); time.sleep(.03)
+
+
+def is_dark(): return screen.read_text().strip() == "Off" or always_on()
+
+
+def locked():
+    """Whether the phone's session is locked; None if nobody knows."""
+    try:
+        for line in subprocess.run(["loginctl", "--no-legend", "list-sessions"], capture_output=True, text=True, timeout=3).stdout.splitlines():
+            if "seat0" in line: return subprocess.run(["loginctl", "show-session", line.split()[0], "-p", "LockedHint", "--value"], capture_output=True, text=True, timeout=3).stdout.strip()
+    except (OSError, subprocess.SubprocessError): pass
+
+
+def tell(plugged):
+    """For the shell, which has its triangle to show."""
+    try: word.parent.mkdir(exist_ok=True); word.write_text("1\n" if plugged else "0\n")
+    except OSError: pass
+
+
+def plug_changed(plugged):
+    global glance, plugged_at, until
+    tell(plugged); now = time.monotonic(); quiet, plugged_at = now - plugged_at < QUIET, now
+    if not plugged or quiet or covered() or not is_dark() or any(pathlib.Path("/home").glob("*/.config/denial/no-charging-animation")): return
+    until = None; press(143); glance = (now + GLANCE, awake, locked())
+
+
+def glance_over():
+    """Dark again, if the phone is as the animation found it."""
+    global glance
+    _, touched, lock = glance; glance = None
+    if not is_dark() and awake == touched and locked() == lock: press(116)
+
+
 def double_tap():
     global until
     if covered(): return
     if always_on() and until is None and not charging():
         light.write_text("Y"); until = time.monotonic() + SHOW
         return
-    for v in (1, 0): os.write(keys, EVENT.pack(0, 0, 1, 143, v) + EVENT.pack(0, 0, 0, 0, 0)); time.sleep(.03)
+    press(143)
 
 
+word = pathlib.Path("/run/charger/plugged")
+was, plugged_at, glance = charging(), -QUIET, None       # the cable, when it last changed, and a screen lit for it: until when, last touch, lock
+tell(was)
 light.write_text("Y" if charging() else "N")
 while True:
-    ready = select.select([touch, news], [], [], None if until is None else max(0, until - time.monotonic()))[0]
+    ends = [t for t in (until, glance and glance[0]) if t]
+    ready = select.select([touch, news], [], [], max(0, min(ends) - time.monotonic()) if ends else None)[0]
     if until and time.monotonic() >= until:
         until = None; light.write_text("Y" if charging() else "N")
     if news in ready:
         try:
-            if b"power_supply" in news.recv(65536) and until is None:
-                want = "Y" if charging() else "N"
-                if light.read_text().strip() != want: light.write_text(want)
+            if b"power_supply" in news.recv(65536):
+                now_in = charging()
+                if now_in != was: was = now_in; plug_changed(now_in)
+                want = "Y" if now_in else "N"
+                if until is None and light.read_text().strip() != want: light.write_text(want)
         except OSError: pass
+    if glance and time.monotonic() >= glance[0] and touch not in ready: glance_over()
     if touch not in ready: continue
     data = os.read(touch, EVENT.size * 64)
     for at in range(0, len(data), EVENT.size):
@@ -61,7 +107,7 @@ while True:
         elif kind == 3 and code in (1, 54): y = value
         elif kind == 3 and code == 47 and value: start = last = None                            # a second finger: no tap
         elif kind == 1 and code == 330 and value:
-            dark = screen.read_text().strip() == "Off" or always_on()
+            dark = is_dark()
             if not dark: awake = now
             start = (now, None, None) if dark and now - awake > .8 else None       # not the taps that just turned it off
         elif kind == 1 and code == 330 and start:

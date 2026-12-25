@@ -1,0 +1,3 @@
+#!/bin/sh
+# GNOME Software without remove buttons for the shared parts store apps run on
+LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}/usr/local/lib/a9/keep-runtimes.so" exec /usr/bin/gnome-software "$@"

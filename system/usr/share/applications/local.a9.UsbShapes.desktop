@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=USB Shapes
+Comment=Be a keyboard, a USB stick or music pads for a computer
+Exec=/usr/local/bin/usb-shapes
+Icon=local.a9.UsbShapes
+Categories=Utility;
+Keywords=keyboard;trackpad;stick;boot;midi;pads;
+StartupWMClass=local.a9.UsbShapes

@@ -12,7 +12,7 @@ cp -r "$t/home/$user/." "/home/$user/"; chown -R "$user:$user" "/home/$user"
 host=$(echo "$name" | tr 'A-Z ' 'a-z-'); echo "$host" > /etc/hostname; printf '127.0.0.1 localhost\n127.0.1.1 %s\n' "$host" > /etc/hosts
 printf 'PRETTY_HOSTNAME="%s"\nCHASSIS=handset\n' "$name" > /etc/machine-info
 echo "Linux phone" > /etc/phone-name      # the maker a computer shows when the phone is plugged in
-systemctl enable camera-setup deep-idle finger hide-boot-text memory-swap phone-files phone-power phone-usb second-screen shell-keep side-button speed-guard start-sensors start-touch start-wireless tap-to-wake unused-power-off wifi-watch systemd-networkd ssh
+systemctl enable a9-gps a9-poweroff camera-setup deep-idle finger hide-boot-text memory-swap off-charge phone-files phone-power phone-usb second-screen shell-keep side-button speed-guard start-sensors start-touch start-wireless tap-to-wake unused-power-off wifi-watch systemd-networkd ssh
 systemctl mask suspend.target sleep.target hibernate.target hybrid-sleep.target systemd-networkd-wait-online.service NetworkManager-wait-online.service
 systemctl set-default multi-user.target
 echo "installed as $name. The name on the start animation is part of the start-up image: boot/pack.sh"

@@ -9,7 +9,7 @@ Read all of it first. The order matters: every step before the last one can be u
 - A UMIDIGI A9 Pro whose Android reports the board `g2029upt_v1_gi_ym_a9pro64_r`. Check with `adb shell getprop | grep a9pro64`.
 - The bootloader unlocked, and Android rooted with Magisk so that `adb shell su -c id` answers `uid=0`.
 - An SD card of 8 GB or more. It will be erased.
-- A Linux computer with git, docker, adb, python3 (numpy and Pillow), `mkbootimg`, `dtc` with `fdtoverlay` and `fdtget`, and about 25 GB of space.
+- A Linux computer with git, docker, adb, python3 (numpy, Pillow and fontTools), `mkbootimg`, `dtc` with `fdtoverlay` and `fdtget`, and about 25 GB of space.
 - A USB cable that sits firmly. This phone's port is easily loosened.
 
 **About the Android version.** The phone this was made on was sold with Android 10 and later got Android 11 through UMIDIGI's own file for another version of the A9 Pro (`UMIDIGI_A9_Pro_64G-R_V1.0_20211227`). Only that combination is tested. Flashing a file for another board can leave the screen dark, because the boards use different panels, so do not do it just to match the name.
@@ -77,7 +77,9 @@ On the phone, running from the card and with the battery above half:
     sudo bash move-inside.sh --erase-android-data
     sudo write-image boot boot.img CHECKSUM
 
-`CHECKSUM` is the long number `make-images.py` printed. Both commands check their work. Only restart when the last line says **written and verified**. Afterwards take the card out and keep it: together with the recovery partition it is your repair system.
+`CHECKSUM` is the long number `make-images.py` printed. Both commands check their work. Only restart when the last line says **written and verified**. Afterwards take the card out and keep it: it is now your [rescue card](rescue.md).
+
+Then, if you want GPS: [one more step](gps.md).
 
 ## Going back to Android
 
@@ -88,6 +90,8 @@ Everything needed is in `backup/`. With the card in, start recovery (Volume Up a
 Android then has to reset its data area, because Linux used it: start the original recovery and choose "Wipe data/factory reset". If the phone does not start at all, [mtkclient](https://github.com/bkerler/mtkclient) can write `boot` and `recovery` with the phone turned off and both volume buttons held.
 
 ## If something goes wrong
+
+More of this is in [rescue and backups](rescue.md).
 
 | What you see | What to do |
 |---|---|

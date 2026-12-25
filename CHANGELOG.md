@@ -6,6 +6,9 @@ The big steps first, then what changed in each version.
 
 | When | What |
 |:--|:--|
+| 25 December 2026, 08:28 | A rescue card can start the phone when its own system cannot |
+| 25 December 2026, morning | Switching off really switches off, and charging shows a triangle |
+| 25 December 2026, night | GPS finds satellites |
 | 24 December 2026, 23:10 | FM radio plays, and shows the names of songs |
 | 24 December 2026, 22:58 | A finger unlocks the phone |
 | 24 December 2026, 21:42 | First picture from a camera on the back, a small one with 2 MP |
@@ -33,6 +36,19 @@ These are in the repository, but not in a download.
 
 ### Added
 
+- **GPS,** with MediaTek's position program in a cage of its own. It has to be taken from your own backup: [one more step](docs/gps.md).
+- **Rescue start:** the phone checks its own system before every start and uses an SD card with the system if it is missing, damaged or read-only, or if volume down is held. [More](docs/rescue.md)
+- **Emulator:** the phone's image starts in a window on your computer, and a second script tries eleven ways to start, in half a minute.
+- **Charging animation:** the triangle fills up to the battery's level, also from the dark screen and while the phone is switched off.
+- **New apps:** [Unseen](docs/apps.md), Hot and Cold, Sky, Heat Painter, USB Shapes, and a history of past notifications.
+- **Radio:** a view of the whole band at once.
+- **Updates in one place:** the Store also updates Debian's packages and Vesktop.
+- **Quick Share** with Android phones nearby, through Packet. It rests while the screen is dark.
+- **Flashlight as a slider,** with fixed steps, SOS and Morse code when held.
+- **The keyboard's look:** plates like the icons, and a picture behind the keys.
+- **Vesktop** with pages made for a phone.
+- **Documents:** [a guide to using the phone](docs/using.md), one page for each larger subject, and pictures drawn in the style of the start.
+
 - **FM radio:** MediaTek's driver moved to this kernel, a sound input of its own, and the Radio app: a wheel to tune, a scan that collects the stations' names, kept stations, and a choice of output. The music buttons switch stations.
 - **Unlocking with a finger:** add several in Settings, 16 touches each, after setting a PIN. The first unlock after a start still needs the PIN.
 - **Ridges**, an app that shows live what the fingerprint sensor sees, with a microscope mode for things that conduct, such as coins. The microscope mode is not tested on real objects yet.
@@ -49,7 +65,16 @@ These are in the repository, but not in a download.
 - **Compressed swap,** so more apps stay open.
 - **[Findings](docs/findings.md),** a page about how far this hardware goes.
 
+### Fixed
+
+- The backlight stayed on after switching off.
+- `rootfs/build.sh` reported a failure after a card image that was fine.
+
 ### Changed
+
+- The glass effect costs far less: the blur is worked out at a smaller size, and edges are smoothed inside the graphics chip, in 2 ms a picture instead of 13.
+- Apps keep the text field above the keyboard, and swiping the home bar works in both directions.
+- Firefox tells Google that it is a mobile browser, which otherwise asked for an update.
 
 - Several screens no longer fill the memory. The shell's leftovers are freed, and a patch for the graphics driver stops it from holding on to very large buffers.
 - The graphics chip runs at up to 698 MHz, up from 640.

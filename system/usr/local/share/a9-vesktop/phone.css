@@ -1,0 +1,31 @@
+/* Phone-sized Discord: no desktop window buttons or scroll bars; the lists and the chat are two pages to swipe between. */
+::-webkit-scrollbar { display: none; }
+[class*="winButtons_"] { display: none !important; }
+@media (max-width: 600px) {
+  [class*="base_"] [class*="content_"]:has(> [class*="sidebar_"] > [class*="sidebarList_"]) { display: flex !important; overflow-x: auto !important; overflow-y: hidden !important; scroll-snap-type: x mandatory; min-width: 0 !important; width: 100vw !important; }
+  [class*="sidebar_"]:has(> [class*="sidebarList_"]) { flex: 0 0 100vw !important; width: 100vw !important; min-width: 0 !important; box-sizing: border-box; scroll-snap-align: start; scroll-snap-stop: always; display: grid !important; grid-template: minmax(0, 1fr) / 72px minmax(0, 1fr) !important; }
+  [class*="sidebar_"] > [class*="guilds_"] { grid-area: 1 / 1 !important; }
+  [class*="sidebar_"] > [class*="sidebarList_"] { grid-area: 1 / 2 !important; width: auto !important; min-width: 0 !important; }
+  [class*="sidebarResizeHandle_"] { display: none !important; }
+  [class*="sidebar_"] > [class*="panels_"] { width: auto !important; left: 8px !important; right: 8px !important; }
+  [class*="sidebar_"]:has(> [class*="sidebarList_"]) + [class*="page_"] { flex: 0 0 100vw !important; width: 100vw !important; min-width: 0 !important; scroll-snap-align: start; scroll-snap-stop: always; }
+}
+@media (max-width: 600px) {
+  /* the people of a channel are a third page, to the right of the chat */
+  [class*="chat_"] > [class*="content_"]:has(> [class*="chatContent_"]) { overflow-x: auto !important; overflow-y: hidden !important; scroll-snap-type: x mandatory; overscroll-behavior-x: auto; }
+  [class*="chat_"] > [class*="content_"] > [class*="chatContent_"] { flex: 0 0 100% !important; min-width: 0 !important; scroll-snap-align: start; }
+  [class*="chat_"] > [class*="content_"] > [class*="chatContent_"] ~ * { flex-shrink: 0 !important; scroll-snap-align: end; }
+  /* the arrow leads from the chat back to the lists (phone.js) */
+  [class*="backForwardButtons_"] * { pointer-events: none; }
+  [class*="backForwardButtons_"] [role="button"] ~ [role="button"] { display: none !important; }
+  [class*="backForwardButtons_"] { cursor: pointer; }
+  [class*="backForwardButtons_"] * { opacity: 1 !important; color: var(--interactive-active, #fff) !important; }
+  html:not(.a9-chat) [class*="backForwardButtons_"] { visibility: hidden; }
+  /* settings: the topics, and the chosen one beside them */
+  [class*="modalContentInner_"] > [class*="container_"]:has(> [class*="sidebar_"]) { overflow-x: auto !important; overflow-y: hidden !important; scroll-snap-type: x mandatory; }
+  [class*="modalContentInner_"] > [class*="container_"] > [class*="sidebar_"], [class*="modalContentInner_"] > [class*="container_"] > [class*="content_"] { flex: 0 0 100vw !important; width: 100vw !important; box-sizing: border-box; scroll-snap-align: start; scroll-snap-stop: always; }
+  [class*="modalContentInner_"] > [class*="container_"] > [class*="sidebar_"] [class*="nav_"] { width: auto !important; flex: 1 1 auto; }
+  [class*="modalContentInner_"] > [class*="container_"] > [class*="content_"] [class*="contentHeader_"] > [aria-label="Close"] { position: absolute !important; top: 8px; left: auto; right: 14px; }
+  [class*="modalContentInner_"] > [class*="container_"] > [class*="sidebar_"] { position: relative; }
+  [class*="modalContentInner_"] > [class*="container_"] > [class*="sidebar_"]::after { content: "\2715"; position: absolute; top: 8px; right: 14px; width: 32px; height: 32px; line-height: 32px; text-align: center; font-size: 18px; color: var(--interactive-normal, #ccc); cursor: pointer; }
+}

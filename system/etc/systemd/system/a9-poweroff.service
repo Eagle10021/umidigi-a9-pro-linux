@@ -1,0 +1,12 @@
+[Unit]
+Description=Cut the power at a shutdown
+ConditionPathExists=/usr/local/lib/a9/a9-poweroff.ko
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/insmod /usr/local/lib/a9/a9-poweroff.ko
+ExecStop=-/usr/local/sbin/off-charge mark
+
+[Install]
+WantedBy=multi-user.target

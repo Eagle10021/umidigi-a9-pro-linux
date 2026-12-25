@@ -11,12 +11,14 @@
 - The Linux kernel, [Debian](https://www.debian.org), [BusyBox](https://busybox.net), [uMTP-Responder](https://github.com/viveris/uMTP-Responder), [PipeWire](https://pipewire.org), [GTK](https://gtk.org) and [libadwaita](https://gnome.pages.gitlab.gnome.org/libadwaita/).
 - [mtkclient](https://github.com/bkerler/mtkclient), which makes a phone like this recoverable.
 
+- [Packet](https://github.com/nozwock/packet), [Vesktop](https://github.com/Vencord/Vesktop) and [GeoClue](https://gitlab.freedesktop.org/geoclue/geoclue), which some of the services here look after.
+
 **Protocols**, each with its own licence in the file: wlr-layer-shell and wlr-screencopy by the [wlroots](https://gitlab.freedesktop.org/wlroots/wlr-protocols) authors, denial-ambient by Denial.
 
 **Look**
 - Wallpaper in the screenshots: Claude Monet, *Spring Flowers*, 1864. [The Cleveland Museum of Art](https://clevelandart.org/art/1953.155), Gift of the Hanna Fund, 1953.155. CC0.
 - The start animation is drawn from scratch in C and inspired by the interface of *Arknights: Endfield* by Hypergryph / Gryphline. It contains none of the game's files, and there is no connection with them.
-- The header of the README is drawn by `docs/look/header.py` with the shapes of that animation.
+- The pictures of the documents are drawn by the scripts in `docs/look` with the shapes of that animation. The screenshots in them are real.
 - Icons: [Material Symbols](https://github.com/google/material-design-icons) by Google, Apache-2.0. Lettering: [Outfit](https://github.com/Outfitio/Outfit-Fonts), OFL-1.1.
 - The keyboard's arrangement follows Google's Gboard, without any of its code or files.
 

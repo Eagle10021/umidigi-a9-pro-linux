@@ -1,8 +1,8 @@
 diff --git a/compositor/authentication/src/lib.rs b/compositor/authentication/src/lib.rs
-index 3c36929..f5912d9 100644
+index 3c36929..803a1af 100644
 --- a/compositor/authentication/src/lib.rs
 +++ b/compositor/authentication/src/lib.rs
-@@ -1260,6 +1260,17 @@ impl AuthenticationController {
+@@ -1260,6 +1260,19 @@ impl AuthenticationController {
          lock_session(&self.shared);
      }
  
@@ -10,9 +10,11 @@ index 3c36929..f5912d9 100644
 +    /// password nor fingerprint, and there is no PIN. The worker checks all
 +    /// of it again before it unlocks.
 +    pub fn open_without_credential(&self) {
-+        let free = lock_unpoisoned(&self.shared.state).account_credential
-+            == lock_capability::Capability::Unavailable;
-+        if self.locked() && free && configured_pin_length() == 0 {
++        let free = swipe_chosen()
++            || (lock_unpoisoned(&self.shared.state).account_credential
++                == lock_capability::Capability::Unavailable
++                && configured_pin_length() == 0);
++        if self.locked() && free {
 +            self.begin(false);
 +        }
 +    }
@@ -20,6 +22,49 @@ index 3c36929..f5912d9 100644
      /// The reader arms only while the lock screen offers the fingerprint. A
      /// session that is not locked keeps the default every lock starts from.
      fn offer_fingerprint(&self, offered: bool) {
+@@ -1742,9 +1755,10 @@ fn run_authentication_worker(
+ /// hides the record it holds.
+ fn credential_free(shared: &SharedAuthentication, store: Option<&pin::PinStore>) -> bool {
+     !home_key::locked()
+-        && lock_unpoisoned(&shared.state).account_credential
+-            == lock_capability::Capability::Unavailable
+-        && store.is_none_or(|store| matches!(store.load(), Ok(None)))
++        && (swipe_chosen()
++            || (lock_unpoisoned(&shared.state).account_credential
++                == lock_capability::Capability::Unavailable
++                && store.is_none_or(|store| matches!(store.load(), Ok(None)))))
+ }
+ 
+ /// The first unlock after boot: the PIN unlocks the encrypted home, then
+@@ -1784,6 +1798,19 @@ fn unlock_home(
+     (result, None)
+ }
+ 
++/// The owner chose, in Settings, that the lock screen opens with a swipe. The
++/// PIN record and the password stay for everything else that asks for them. An
++/// encrypted home still needs its PIN.
++fn swipe_chosen() -> bool {
++    let base = std::env::var_os("XDG_CONFIG_HOME")
++        .filter(|value| !value.is_empty())
++        .map(std::path::PathBuf::from)
++        .or_else(|| {
++            std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".config"))
++        });
++    base.is_some_and(|base| base.join("denial/open-with-a-swipe").exists())
++}
++
+ /// The length of the session user's lock PIN, 0 without one, for a sheet
+ /// that asks for it outside the lock screen.
+ pub fn configured_pin_length() -> u32 {
+@@ -1801,7 +1828,7 @@ fn load_pin(
+     let locked_length =
+         home_key::locked().then(|| home_key::status().map_or(0, |status| status.pin_length));
+     let record = store
+-        .filter(|_| locked_length.is_none())
++        .filter(|_| locked_length.is_none() && !swipe_chosen())
+         .and_then(|store| match store.load() {
+             Ok(record) => record,
+             Err(error) => {
 diff --git a/compositor/src/bin/deniald.rs b/compositor/src/bin/deniald.rs
 index cf65f9d..10c1b6f 100644
 --- a/compositor/src/bin/deniald.rs

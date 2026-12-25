@@ -1,6 +1,6 @@
 # Building Denial's changes
 
-Denial from its own Debian repository works on this phone without any change. The patches add the phone keyboard, the lock screen clock editor, apps above the home bar, the screenshot corner, the USB window, the way the start animation opens onto the home screen, and pages in Settings. The Store is an app of its own.
+Denial from its own Debian repository works on this phone without any change. The patches add the phone keyboard and its look, the lock screen clock editor, apps above the home bar, the screenshot corner, the USB window, the charging animation, the flashlight as a slider, the notification history, the way the start animation opens onto the home screen, a blur that costs less, and pages in Settings. The Store is an app of its own.
 
 | Patch | For | At |
 |---|---|---|

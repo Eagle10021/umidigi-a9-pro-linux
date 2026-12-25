@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Hot and Cold
+Comment=Find a lost Bluetooth thing
+Exec=/usr/local/bin/hot-cold
+Icon=local.a9.HotCold
+Categories=Utility;
+Keywords=bluetooth;find;lost;airpods;watch;
+StartupWMClass=local.a9.HotCold

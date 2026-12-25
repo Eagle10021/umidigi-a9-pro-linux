@@ -1,9 +1,10 @@
 #!/usr/bin/python3
 """The service behind the Store app: finds, installs, updates and removes Flathub apps for the user.
+Its updates also cover the system's own Debian packages and Vesktop, which comes as a package from its makers.
 
 Speaks org.denialwm.Packages1 on the session bus, as Denial's own service does for pacman, so Denial's app shows it unchanged.
 Started by the bus, leaves after ten idle minutes. Apps go into the user's own Flatpak folder, so no password is needed."""
-import json, os, pathlib, sys, threading, time, traceback
+import hashlib, json, os, pathlib, re, subprocess, sys, threading, time, traceback, urllib.request
 import xml.etree.ElementTree as ET
 import gi
 gi.require_version("Flatpak", "1.0")
@@ -55,11 +56,80 @@ def said(error):
     return str(error) or type(error).__name__
 
 
+class System:
+    """Debian's packages and Vesktop. Looking needs no rights; changes go through a9-packages."""
+    ROOT = ["sudo", "-n", "/usr/local/sbin/a9-packages"]
+    LATEST = "https://api.github.com/repos/Vencord/Vesktop/releases/latest"
+
+    def __init__(self): self.stamp, self.newest = CACHE / "system-checked", CACHE / "vesktop.json"
+
+    def refresh(self):
+        if self.stamp.exists() and time.time() - self.stamp.stat().st_mtime < FRESH: return
+        r = subprocess.run([*self.ROOT, "refresh"], capture_output=True, text=True, timeout=180)
+        if r.returncode: raise Wrong("Debian's list of packages could not be read")
+        try:
+            ask = urllib.request.Request(self.LATEST, headers={"User-Agent": "store", "Accept": "application/vnd.github+json"})
+            found = json.load(urllib.request.urlopen(ask, timeout=15)); part = next(a for a in found["assets"] if a["name"].endswith("_arm64.deb"))
+            CACHE.mkdir(parents=True, exist_ok=True); self.newest.write_text(json.dumps({"version": found["tag_name"].lstrip("v"), "url": part["browser_download_url"], "size": part["size"], "digest": part.get("digest") or ""}))
+        except (OSError, ValueError, KeyError, StopIteration): pass                             # as last seen
+        CACHE.mkdir(parents=True, exist_ok=True); self.stamp.touch()
+
+    def vesktop(self):
+        """The newer Vesktop, if there is one."""
+        try: new = json.loads(self.newest.read_text())
+        except (OSError, ValueError): return None
+        have = subprocess.run(["dpkg-query", "-Wf", "${Version}", "vesktop"], capture_output=True, text=True).stdout.strip()
+        if not have or subprocess.run(["dpkg", "--compare-versions", new["version"], "gt", have]).returncode: return None
+        return {**new, "have": have}
+
+    def changes(self):
+        look = ["apt-get", "-q", "-o", "Debug::NoLocking=1", "upgrade", "--with-new-pkgs"]
+        plan = subprocess.run([*look[:-2], "-s", *look[-2:]], capture_output=True, text=True, timeout=60, env={**os.environ, "LC_ALL": "C"}).stdout
+        sizes = {}
+        for name, n in re.findall(r"^'\S+' ([^_\s]+)_\S+ (\d+)", subprocess.run([*look, "-y", "--print-uris"], capture_output=True, text=True, timeout=60, env={**os.environ, "LC_ALL": "C"}).stdout, re.M): sizes[name] = int(n)
+        out = [(name, "debian", old, new, sizes.get(name, 0)) for name, old, new in re.findall(r"^Inst (\S+)(?: \[([^\]]*)\])? \((\S+)", plan, re.M)]
+        if v := self.vesktop(): out.append(("vesktop", "vesktop", v["have"], v["version"], v["size"]))
+        return out
+
+    def run(self, command, tell):
+        """Runs a command that reports in apt's status language on its output, between other lines."""
+        p = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
+        wrong, words = [], []; t = threading.Thread(target=lambda: words.append(p.stderr.read())); t.start()
+        for l in p.stdout:
+            kind, name, part, *rest = l.rstrip("\n").split(":", 3) + [""] * 3
+            if kind == "pmerror": wrong.append(rest[0] or name)
+            try: part = max(0, min(100, int(float(part))))
+            except ValueError: continue
+            if kind == "dlstatus": tell("download", "system packages", part)
+            elif kind == "pmstatus": tell("install", name if name != "dpkg-exec" else "system packages", part)
+        t.join()
+        if p.wait(): raise Wrong(wrong[0] if wrong else ((words[0] or "").strip().splitlines() or ["The system update stopped"])[-1])
+
+    def ready(self):
+        for b in pathlib.Path("/sys/class/power_supply").glob("*/capacity"):
+            try:
+                if int(b.read_text()) < 20 and "ischarging" in (b.parent / "status").read_text(): raise Wrong("Charge the phone to 20 % first, so the update is not cut off")
+            except (OSError, ValueError): pass
+
+    def apply(self, names, progress):
+        """names: what changes() told. The packages first, then Vesktop."""
+        own = [n for n, repo, *_ in names if repo == "debian"]; self.ready()
+        if own: self.run([*self.ROOT, "upgrade"], progress)
+        if any(repo == "vesktop" for _, repo, *_ in names) and (v := self.vesktop()):
+            file = CACHE / f"vesktop_{v['version']}_arm64.deb"; seen, digest = 0, hashlib.sha256()
+            try:
+                with urllib.request.urlopen(urllib.request.Request(v["url"], headers={"User-Agent": "store"}), timeout=30) as r, open(file, "wb") as f:
+                    while part := r.read(1 << 18): f.write(part); digest.update(part); seen += len(part); progress("download", "Vesktop", min(99, seen * 100 // max(1, v["size"])))
+                if not v["digest"].startswith("sha256:") or digest.hexdigest() != v["digest"][7:]: raise Wrong("The Vesktop package did not arrive whole")
+                self.run([*self.ROOT, "vesktop", str(file)], lambda stage, _, part: progress(stage, "Vesktop", part))
+            finally: file.unlink(missing_ok=True)
+
+
 class Store:
     """Flatpak work, one thread at a time for each Store, as the library wants it: one reads while another changes."""
     def __init__(self):
         self.lock, self.refs, self.about, self.read_at = threading.RLock(), None, {}, 0
-        self.inst = Flatpak.Installation.new_user(None)
+        self.inst, self.system = Flatpak.Installation.new_user(None), System()
 
     def catalogue(self):
         remote = self.inst.get_remote_by_name(REMOTE, None)
@@ -108,7 +178,7 @@ class Store:
         stamp = CACHE / "checked"
         if not self.catalogue().exists() or not stamp.exists() or time.time() - stamp.stat().st_mtime > FRESH:
             self.inst.update_appstream_sync(REMOTE, None, None); CACHE.mkdir(parents=True, exist_ok=True); stamp.touch()
-        self.inst.drop_caches(None); self.refs = None; self.remote()
+        self.inst.drop_caches(None); self.refs = None; self.remote(); self.system.refresh()
 
     def found(self, name, here):
         r, i, a = self.refs.get(name), here.get(name), self.about.get(name, [""] * 7)
@@ -165,8 +235,8 @@ class Store:
         return t
 
     def plan(self, kind, names):
-        t, out = self.transaction(kind, names), []
-        if t.is_empty(): return ([], 0, 0)
+        t, out = self.transaction(kind, names), []; more = self.system.changes() if kind == "upgrade" else []
+        if t.is_empty(): return (more, sum(c[4] for c in more), 0)
         def ready(t):
             here = {r.format_ref(): r for r in self.inst.list_installed_refs(None)}
             for op in t.get_operations():
@@ -181,7 +251,8 @@ class Store:
         try: t.run(None)
         except GLib.Error as e:
             if not e.matches(Flatpak.Error.quark(), Flatpak.Error.ABORTED): raise
-        return ([c for c, _ in out], sum(c[4] for c, _ in out), sum(s for _, s in out))
+        every = [c for c, _ in out] + more
+        return (every, sum(c[4] for c in every), sum(s for _, s in out))
 
     def apply(self, kind, names, progress, message):
         self.index(); t, changed, state = self.transaction(kind, names), [], {"n": 0, "all": 1}
@@ -198,6 +269,7 @@ class Store:
         t.connect("ready", ready); t.connect("new-operation", new); t.connect("operation-done", done); t.connect("operation-error", failed)
         if not t.is_empty(): t.run(None)
         self.inst.drop_caches(None)
+        if kind == "upgrade" and (more := self.system.changes()): self.system.apply(more, lambda stage, title, part: progress(stage, title, part, 1, 1)); changed += [c[0] for c in more]
         return changed
 
 

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=History
+Comment=Notifications that came in, also swiped away ones
+Exec=/usr/local/bin/notices
+Icon=local.a9.Notices
+Categories=Utility;
+Keywords=notifications;history;quiet;mute;
+StartupWMClass=local.a9.Notices

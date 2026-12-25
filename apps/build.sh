@@ -18,6 +18,13 @@ gcc -O2 -Wall -shared -fPIC -o wires.so wires.c
 gcc -O3 -mcpu=cortex-a73 -ffast-math -Wall -shared -fPIC -o match.so match.c -lm
 gcc -O3 -mcpu=cortex-a73 -ffast-math -Wall -shared -fPIC -o draw.so draw.c -lm
 install -Dm755 -t $L wires.so match.so draw.so
+# Heat Painter's eye, the landscape of Unseen, and what keeps the Store's shared parts from being removed
+gcc -O3 -mcpu=cortex-a73 -ffast-math -Wall -o heat-eye heat-eye.c -lm
+gcc -O3 -mcpu=cortex-a73 -ffast-math -fopenmp -Wall -shared -fPIC -o libland.so land.c -lm
+gcc -O2 -Wall -shared -fPIC -o keep-runtimes.so keep-runtimes.c -ldl
+install -Dm755 heat-eye /usr/local/lib/a9/heat/heat-eye
+install -Dm755 libland.so /usr/local/lib/a9/unseen/libland.so
+install -Dm644 keep-runtimes.so /usr/local/lib/a9/keep-runtimes.so
 install -Dm755 mirror-send /usr/local/lib/a9/mirror-send
 install -Dm755 camera-app /usr/local/lib/a9/camera/camera-app
 install -Dm755 aod-art /usr/local/bin/aod-art

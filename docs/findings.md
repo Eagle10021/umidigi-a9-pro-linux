@@ -11,6 +11,7 @@ What this phone's hardware can do, measured on one UMIDIGI A9 Pro (MediaTek MT67
 | Memory | not measured | 3200 MT/s | Already at its top level |
 | Screen | 55.55 Hz | 55.55 Hz | The timing the bootloader sets |
 | USB | 2.0 | 2.0 | How the port is built |
+| Start | not measured | about 30 s | 50 s on the first evening |
 
 ## Graphics speed
 
@@ -66,6 +67,16 @@ The phone has 3.5 GB usable, shared with the graphics chip. A second screen used
 - **The graphics driver's reuse of buffers.** See [graphics](../graphics/README.md).
 
 In the worst case, asleep and locked with a second screen, graphics memory stayed at 2140 MB. Now it peaks at 967 MB.
+
+## Storage
+
+A Micron chip with 64 GB, UFS 2.1. Under the name are the same NAND cells as in eMMC, but UFS reads and writes at the same time and takes many orders at once.
+
+The chip reports its own wear in steps of 10 %. On this phone, on 25 December 2026: 30 to 40 % of its life used by one estimate, 20 to 30 % by the other, and a normal state. The first two days with Linux, with a whole system copied and many tests, wrote 41 GB. That is a small part of what such a chip takes, but worth watching if you build things on the phone.
+
+    sudo cat /sys/bus/platform/devices/11270000.ufs/health_descriptor/life_time_estimation_*
+
+When NAND wears out it usually turns read-only, which is what the [rescue card](rescue.md) is for.
 
 ## Screen
 

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Vesktop with the phone's pages. Its add-on file is replaced by updates, so the part for the phone is put in again when missing
+A=/usr/local/share/a9-vesktop C="${XDG_CONFIG_HOME:-$HOME/.config}/vesktop"; R="$C/sessionData/vencordFiles/vencordDesktopRenderer.js"
+if [ -f "$R" ]; then
+    grep -q "a9-phone $(md5sum < "$A/phone.js" | cut -c1-8)" "$R" || { sed '/^\/\/ a9-phone /,$d' "$R" > "$R.new" && { printf '\n// a9-phone %s\n' "$(md5sum < "$A/phone.js" | cut -c1-8)"; cat "$A/phone.js"; } >> "$R.new" && mv "$R.new" "$R"; }
+fi
+if [ -d "$C/settings" ]; then Q="$C/settings/quickCss.css"
+    { sed '/^\/\* Phone-sized Discord/,$d' "$Q" 2>/dev/null; cat "$A/phone.css"; } > "$Q.new" && if cmp -s "$Q" "$Q.new"; then rm "$Q.new"; else mv "$Q.new" "$Q"; fi
+fi
+exec /opt/Vesktop/vesktop "$@"

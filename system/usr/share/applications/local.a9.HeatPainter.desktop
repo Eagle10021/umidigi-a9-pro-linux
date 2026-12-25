@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Heat Painter
+Comment=Paint how warm a surface is by moving over it
+Exec=/usr/local/bin/heat-painter
+Icon=local.a9.HeatPainter
+Categories=Utility;
+Keywords=thermometer;temperature;thermal;
+StartupWMClass=local.a9.HeatPainter

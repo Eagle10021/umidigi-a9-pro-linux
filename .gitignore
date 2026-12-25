@@ -9,3 +9,6 @@ apps/icons/out/
 /graphics/b-*/
 /graphics/tools/
 /graphics/out/
+
+# Full-size screenshots; docs/look/hero.py makes the ones in screenshots/ from them
+screenshots/raw/

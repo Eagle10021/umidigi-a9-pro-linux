@@ -185,6 +185,44 @@ class Wheel(Gtk.Widget):
         path = Gsk.PathBuilder.new(); path.move_to(-9, -R); path.line_to(9, -R); path.line_to(0, -R + 13); path.close(); snap.append_fill(path.to_path(), Gsk.FillRule.WINDING, shade(YELLOW))
 
 
+class Band(Gtk.Widget):
+    """The whole band at once: on top the strength now, below it how it was, one line for each sweep, the newest on top. A finger reads a place,
+    letting go there plays it."""
+    ROWS, TOP, FOOT = 110, 150, 26
+
+    def __init__(self, reads, plays):
+        super().__init__(hexpand=True, vexpand=True); self.reads, self.plays = reads, plays; self.count = (HIGH - LOW) // STEP + 1; self.pixels, self.picture, self.now, self.at, self.top = bytearray(), None, {}, None, {}
+        ramp = [(0, rgb(GROUND)), (.35, rgb("#45430f")), (.75, rgb(YELLOW)), (1, (1, 1, 1))]; self.colours = []
+        for n in range(64):
+            t = n / 63; (a, c), (b, d) = next(z for z in zip(ramp, ramp[1:]) if t <= z[1][0]); k = (t - a) / (b - a); self.colours.append(bytes(round(255 * (x + (y - x) * k)) for x, y in zip(c, d)))
+        drag = Gtk.GestureDrag(); drag.connect("drag-begin", lambda g, x, y: self.touch(x)); drag.connect("drag-update", lambda g, dx, dy: self.touch(g.get_start_point()[1] + dx)); drag.connect("drag-end", lambda *_: self.at is not None and self.plays(self.at)); self.add_controller(drag)
+        self.names = {f: self.create_pango_layout(str(f // 100)) for f in range(8800, HIGH + 1, 400)}
+        for q in self.names.values(): q.set_font_description(Pango.FontDescription("Sans 9"))
+
+    level = staticmethod(lambda s: min(1, max(0, (s + 104) / 40)))
+    def touch(self, x): self.at = LOW + min(self.count - 1, max(0, int(x / self.get_width() * self.count))) * STEP; self.reads(self.at, self.now.get(self.at)); self.queue_draw()
+    def clear(self): self.pixels, self.picture, self.now, self.top, self.at = bytearray(), None, {}, {}, None; self.queue_draw()
+    def part(self, values):
+        for f, s, _ in values: self.now[f] = s; self.top[f] = max(s, self.top.get(f, -120))
+        self.queue_draw()
+    def row(self, values):
+        line = b"".join(self.colours[round(63 * self.level(s))] for _, s, _ in values); self.pixels[0:0] = line; del self.pixels[self.ROWS * len(line):]
+        self.picture = Gdk.MemoryTexture.new(self.count, len(self.pixels) // len(line), Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(bytes(self.pixels)), len(line)); self.queue_draw()
+
+    def do_snapshot(self, snap):
+        w, h = self.get_width(), self.get_height(); one = w / self.count; rect = lambda x, y, a, b: Graphene.Rect().init(x, y, a, b); deep = h - self.TOP - self.FOOT
+        best = Gsk.PathBuilder.new(); bars = Gsk.PathBuilder.new()
+        for f, s in self.now.items():
+            x = (f - LOW) / STEP * one
+            for path, v in ((best, self.top[f]), (bars, s)): t = max(1.5, self.level(v) * (self.TOP - 14)); path.add_rect(rect(x + one * .15, self.TOP - t, one * .7, t))
+        snap.append_fill(best.to_path(), Gsk.FillRule.WINDING, shade("#4a4a4f")); snap.append_fill(bars.to_path(), Gsk.FillRule.WINDING, shade(WHITE))
+        for f, q in self.names.items():
+            x = ((f - LOW) / STEP + .5) * one; a, b = q.get_pixel_size(); snap.append_color(shade(WHITE, .25), rect(x - .5, self.TOP, 1, 5)); snap.save(); snap.translate(Graphene.Point().init(min(w - a, max(0, x - a / 2)), self.TOP + 7)); snap.append_layout(q, shade(GREY)); snap.restore()
+        if self.picture:
+            snap.push_clip(rect(0, self.TOP + self.FOOT, w, deep)); snap.append_scaled_texture(self.picture, Gsk.ScalingFilter.NEAREST, rect(0, self.TOP + self.FOOT, w, self.picture.get_height() * max(8, deep / self.ROWS))); snap.pop()
+        if self.at is not None: snap.append_color(shade(YELLOW), rect(((self.at - LOW) / STEP + .5) * one - .75, 0, 1.5, h))
+
+
 class Waves(Gtk.Widget):
     """Contour lines around the wheel, behind everything else."""
     def __init__(self, wheel): super().__init__(hexpand=True, vexpand=True, can_target=False); self.wheel = wheel
@@ -218,12 +256,17 @@ class App(Adw.Application):
         middle = Gtk.Overlay(child=self.wheel); middle.add_overlay(self.go); self.star = icon("starred-symbolic", "Keep this station", self.keep, "soft", "key")
         keys = box(icon("media-skip-backward-symbolic", "Station before", lambda: self.next(-1), "soft", "key"), self.star, icon("media-skip-forward-symbolic", "Next station", lambda: self.next(1), "soft", "key"), across=True, even=True, gap=10)
         self.scan = button("Scan", self.look, "soft"); self.out = button("Output", self.outputs); self.list = box(gap=8); self.hint = label("", "dim", align=0)
-        page = box(box(self.number, self.signal, gap=0, classes=("now",)), self.line, middle, keys, box(self.scan, self.out, across=True, even=True, gap=10), self.hint, self.list, gap=12)
+        page = box(box(self.number, self.signal, gap=0, classes=("now",)), self.line, middle, keys, box(self.scan, button("Band", self.watch, "soft"), self.out, across=True, even=True, gap=10), self.hint, self.list, gap=12)
         for side in ("start", "end", "bottom"): getattr(page, f"set_margin_{side}")(20)
         self.waves = Waves(self.wheel); layers = Gtk.Overlay(child=self.waves); scroll = Gtk.ScrolledWindow(child=page, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True); layers.add_overlay(scroll)
         scroll.get_vadjustment().connect("value-changed", lambda *_: self.waves.queue_draw())
         view = Adw.ToolbarView(content=layers); view.add_top_bar(Adw.HeaderBar(title_widget=label("Radio", "value")))
-        self.window = Adw.ApplicationWindow(application=self, title="Radio", content=view, default_width=420, default_height=860); self.window.connect("close-request", self.closed)
+        self.band = Band(self.reading, self.from_band); self.place = label("", "freq", wrap=False, align=0); self.strength = label("", "dim", align=0)
+        part = box(box(self.place, self.strength, gap=0, classes=("now",)), self.band, gap=16)
+        for side in ("start", "end", "bottom"): getattr(part, f"set_margin_{side}")(20)
+        other = Adw.ToolbarView(content=part); other.add_top_bar(Adw.HeaderBar(title_widget=label("Band", "value"))); self.nav = Adw.NavigationView(); self.nav.add(Adw.NavigationPage(child=view, title="Radio", tag="radio")); self.nav.add(Adw.NavigationPage(child=other, title="Band", tag="band"))
+        self.watching = False; self.nav.connect("popped", lambda *_: self.watching and self.unwatch())
+        self.window = Adw.ApplicationWindow(application=self, title="Radio", content=self.nav, default_width=420, default_height=860); self.window.connect("close-request", self.closed)
         if self.freq: self.wheel.show(self.freq)
         self.wheel.found = sorted(self.heard)
         self.receiver = Receiver(self.told); self.receiver.start(); self.media(); self.rows(); self.fresh(); self.look_at_cable(); GLib.timeout_add_seconds(3, self.look_at_cable)
@@ -247,6 +290,7 @@ class App(Adw.Application):
             if self.freq in self.heard: self.heard[self.freq] = new; self.rows()
         elif what in ("part", "band"):
             self.wheel.fill({f: (s, good) for f, s, good in value})
+            if self.watching: (self.band.row if what == "band" else self.band.part)(value)
             if what == "band" and not self.wheel.found: self.wheel.found = stations(self.wheel.values, STEP); self.wheel.fill({})
             return
         elif what == "found":
@@ -272,6 +316,12 @@ class App(Adw.Application):
     def tune(self, freq, turn=False): self.freq, self.text = freq, ""; turn and self.wheel.show(freq); self.receiver.do("play", freq); self.fresh()
     def toggle(self): self.receiver.do("stop") if self.playing else self.tune(self.freq or self.wheel.freq, True)
     def look(self): self.receiver.do("stop" if self.scanning else "scan")
+    def watch(self):
+        """The sweep has the receiver to itself, so the station falls silent; it comes back with the way back."""
+        self.watching, self.before = True, self.playing and self.freq; self.band.clear(); self.place.set_label("- - -"); self.strength.set_label("Measuring. Hold a place to read it, let go to play it"); self.nav.push_by_tag("band"); self.receiver.do("live")
+    def unwatch(self): self.watching = False; self.tune(self.before, True) if self.before else self.receiver.do("stop")
+    def reading(self, f, s): self.place.set_label(show(f)); self.strength.set_label("MHz" + (f", {strong(s)}, {s:.0f} dBm" if s is not None else ""))
+    def from_band(self, f): near = min(self.wheel.found, key=lambda k: abs(k - f), default=f); self.watching = False; self.nav.pop(); self.tune(near if abs(near - f) <= STEP else f, True)
     def next(self, way):
         there = sorted(self.stations) if len(self.stations) > 1 else self.wheel.found or [self.freq or LOW]
         after = [f for f in there if (f - self.freq) * way > 0]; self.tune((min if way > 0 else max)(after or there), True)

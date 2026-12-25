@@ -1,0 +1,6 @@
+#!/bin/sh
+# The phone settings for Firefox mean to show Google the identity of Firefox for Android, but the rule has a typo (wwww.) and
+# covers google.com alone. With the other identity Google answers "Update your browser". Runs after every package change.
+F=/usr/lib/firefox-esr/mobile-config-autoconfig.js
+[ -f "$F" ] && grep -qF '"^https?://(wwww.)?google.com($|/)"' "$F" && sed -i 's#"^https?://(wwww.)?google.com(\$|/)"#"^https?://(www[.])?google[.][a-z.]+(?!/maps)($|/)"#' "$F"
+exit 0

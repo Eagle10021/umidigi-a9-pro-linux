@@ -1,0 +1,18 @@
+#!/bin/bash
+# Quick Share listens for phones nearby all the time, 160 wake-ups a second. Like on Android it does so only while the screen is
+# lit: two minutes after it went dark the service stops, unless files are on the way, and it starts again with the screen
+U=quick-share.service P=/sys/module/simpledrm/parameters D=$(echo /sys/class/drm/card*-DSI-1/dpms) dark=0 rested=
+exec 9<> <(:)                                                    # waiting on this needs no program of its own
+while :; do
+    read -rt 4 -u 9
+    read -r panel < "$D"; read -r ambient < $P/ambient; read -r light < $P/ambient_light
+    if [ "$panel" = Off ] || [ "$ambient$light" = YN ]; then
+        [ "$rested" ] && continue
+        dark=$((dark + 4)); [ $dark -lt "${REST_AFTER:-120}" ] && continue
+        dark=0; systemctl --user -q is-active $U || continue
+        ss -Htnp state established 2>/dev/null | grep -q '"packet"' && continue
+        rested=1; systemctl --user stop $U
+    else
+        dark=0; [ "$rested" ] && { rested=; systemctl --user start $U; }
+    fi
+done

@@ -2,7 +2,8 @@
 """Takes a temperature with the infrared sensor on the back. Without options it opens the Thermometer app and measures.
 
 The chip setup, formula, and constants are those of the phone's own Android app. "--read" prints the surface and
-sensor temperature and the body temperature a forehead that warm would mean, or "-"; "--stream" repeats that until its reader goes away."""
+sensor temperature and the body temperature a forehead that warm would mean, or "-"; "--stream" repeats that until its reader goes away,
+"--fast" does so quicker and with the first two only."""
 import ctypes, fcntl, json, os, sys, time
 SETUP = bytes.fromhex("0107 0233 0383 0480 0580 0650 0707 0903 1107 127f 1302 1400 1500 1600 c086 c12f c240 c411 c377 0a00 0b80 0c00")
 # Factory calibration of this phone, read from its product information by start-thermometer
@@ -100,5 +101,10 @@ elif "--stream" in sys.argv:
             print(line(chip, 16), flush=True)
     except (BrokenPipeError, KeyboardInterrupt):
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+elif "--fast" in sys.argv:         # about five a second, for a moving phone
+    chip = start()
+    try:
+        while True: print("%.2f %.2f" % measure(chip, 6), flush=True)
+    except (BrokenPipeError, KeyboardInterrupt): os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
 else:
     os.execv("/usr/local/bin/thermometer-app", ["thermometer-app", "--measure"])

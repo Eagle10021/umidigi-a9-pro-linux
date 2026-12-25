@@ -1,0 +1,89 @@
+#!/usr/bin/python3
+"""Switched off, with the charger in: this phone's power chip starts it by itself then. Instead of the whole system only a small triangle with the
+battery's level shows for a moment, and the screen goes dark. Holding the power button starts the phone, a short press shows the triangle again,
+and without the cable the phone goes off for real.
+
+This happens only if the phone was shut down (off-charge mark, at a power-off) and its bootloader says that the charger started it.
+In every other case, and at any trouble, this ends at once and the phone starts as usual."""
+import fcntl, glob, math, mmap, os, pathlib, select, struct, subprocess, sys, time, traceback
+MARK = pathlib.Path("/var/lib/a9-switched-off"); BOOT = pathlib.Path("/proc/device-tree/chosen/atag,boot"); CHARGER = 8          # the bootloader's word for "started by the charger while off"
+SUPPLY = pathlib.Path("/sys/class/power_supply"); LIGHT = pathlib.Path("/sys/class/backlight/panel/brightness"); LAMP = LIGHT.with_name("bl_power")
+SHOW, HOLD, GONE, DIM = 8, 1.0, 10, 60                         # seconds: triangle shown, button held, cable out (a loose plug comes back); light of 1023
+EVENT = struct.Struct("qqHHi"); POWER = 116
+
+
+def plugged(): return (SUPPLY / "usb/online").read_text().strip() == "1"
+def level(): return int((SUPPLY / "battery/capacity").read_text())
+
+
+def mark():
+    """Called while the system goes down: a restart is no power-off."""
+    jobs = subprocess.run(["systemctl", "list-jobs", "--no-legend"], capture_output=True, text=True, timeout=5).stdout
+    if "poweroff.target" in jobs or "halt.target" in jobs: MARK.touch()
+    else: MARK.unlink(missing_ok=True)
+
+
+def wanted():
+    there = MARK.exists(); MARK.unlink(missing_ok=True); os.sync()
+    if not there or struct.unpack_from("<I", BOOT.read_bytes(), 8)[0] != CHARGER: return False
+    for _ in range(150):                                       # the battery's driver comes a little later
+        if (SUPPLY / "usb/online").exists() and (SUPPLY / "battery/capacity").exists(): return plugged()
+        time.sleep(.1)
+
+
+class Screen:
+    def __init__(self):
+        subprocess.run(["pkill", "-KILL", "-x", "bootanim"]); time.sleep(.1)                      # killed, it leaves the screen in picture mode, without the text
+        with open("/dev/tty0", "wb", buffering=0) as t: fcntl.ioctl(t, 0x4B3A, 1)                    # KDSETMODE, KD_GRAPHICS
+        self.fb = os.open("/dev/fb0", os.O_RDWR); v = fcntl.ioctl(self.fb, 0x4600, bytes(160)); self.w, self.h = struct.unpack_from("II", v); f = fcntl.ioctl(self.fb, 0x4602, bytes(80)); self.pitch = struct.unpack_from("I", f, 48)[0]
+        self.map = mmap.mmap(self.fb, self.pitch * self.h); self.lit, self.shown = True, None
+    def draw(self, percent, word=""):
+        if (percent, word) == self.shown: return
+        import cairo
+        s = cairo.ImageSurface(cairo.FORMAT_RGB24, self.w, self.h); c = cairo.Context(s); r, cx = self.w * .15, self.w / 2; tall = r * math.sqrt(3); top = self.h * .46 - tall / 2; middle = top + tall / 3
+        def triangle(k): c.new_path(); [c.line_to(cx + a * k, middle + (b - middle) * k) for a, b in ((-r, top), (r, top), (0, top + tall))]; c.close_path()
+        c.set_source_rgb(1, .953, 0); triangle(1); c.save(); c.clip(); c.rectangle(0, top + tall * (1 - percent / 100), self.w, tall); c.fill(); c.restore(); triangle(1.16); c.set_line_width(5); c.stroke()
+        c.select_font_face("Inter", 0, 0); c.set_source_rgb(.925, .92, .9)
+        for text, size, y in ((f"{percent} %", 64, top + tall + 130), (word, 40, top + tall + 210)): c.set_font_size(size); e = c.text_extents(text); c.move_to(cx - e.width / 2 - e.x_bearing, y); c.show_text(text)
+        s.flush(); d, p = s.get_data(), s.get_stride()
+        for y in range(self.h): self.map[y * self.pitch:y * self.pitch + self.w * 4] = bytes(d[y * p:y * p + self.w * 4])
+        self.shown = (percent, word)
+    def on(self):
+        LIGHT.write_text(str(DIM)); LAMP.write_text("0"); self.lit = True
+    def off(self):
+        if self.lit: LAMP.write_text("4"); self.lit = False            # only the lamp: fb0/blank makes the screen's driver light it again
+
+
+def buttons():
+    for f in glob.glob("/sys/class/input/event*/device/capabilities/key"):
+        words = [int(w, 16) for w in pathlib.Path(f).read_text().split()][::-1]
+        if len(words) > POWER // 64 and words[POWER // 64] >> POWER % 64 & 1 and "/virtual/" not in os.path.realpath(f):
+            d = os.open("/dev/input/" + f.split("/")[4], os.O_RDONLY | os.O_NONBLOCK); fcntl.ioctl(d, 0x40044590, 1); yield d          # for this program alone: a press means something else here
+
+
+def charge():
+    screen = Screen(); keys = list(buttons()); assert keys, "no power button"
+    now = time.monotonic; dark, held, out = now() + SHOW, None, None; screen.draw(level(), ""); screen.on()
+    while True:
+        ends = [t for t in (dark, held and held + HOLD, out and out + GONE) if t]; ready = select.select(keys, [], [], max(0, min([30, *(t - now() for t in ends)])))[0]
+        for k in ready:
+            for _, _, kind, code, value in EVENT.iter_unpack(os.read(k, EVENT.size * 32)):
+                if (kind, code) != (1, POWER): continue
+                if value == 1: held = now(); screen.draw(level()); screen.on(); dark = None
+                elif value == 0: held = None; dark = now() + SHOW
+        if held and now() >= held + HOLD: screen.draw(level(), "Starting"); print("button held: starting", flush=True); return ["systemctl", "reboot"]          # the whole ordinary start, with its animation
+        if plugged(): out = None
+        elif out is None: out = now()
+        elif now() >= out + GONE: print("cable out: off", flush=True); screen.off(); return ["systemctl", "poweroff"]
+        if dark and now() >= dark: screen.off(); dark = None
+        if screen.lit and not held: screen.draw(level())
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["mark"]: mark(); sys.exit()
+    try:
+        if not wanted(): sys.exit()
+        print("started by the charger while off", flush=True); subprocess.run(charge(), timeout=20); time.sleep(60)                          # nothing else starts meanwhile
+    except Exception: traceback.print_exc()                      # then the usual start
+    try: LAMP.write_text("0")
+    except OSError: pass

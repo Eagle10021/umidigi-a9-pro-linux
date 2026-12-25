@@ -1,0 +1,14 @@
+[Unit]
+Description=Charge while switched off, without starting the phone
+After=local-fs.target systemd-udev-trigger.service
+Before=getty@tty1.service
+ConditionPathExists=!/etc/a9-no-off-charge
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=infinity
+ExecStart=-/usr/local/sbin/off-charge
+
+[Install]
+WantedBy=getty@tty1.service

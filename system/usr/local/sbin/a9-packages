@@ -1,0 +1,14 @@
+#!/bin/sh
+# a9-packages refresh | upgrade | vesktop FILE: the parts of the Store's updates that need root.
+# Denial and its engine stay at the version the phone's own shell is built for (apt-mark hold).
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+get() { apt-get -q -y -o DPkg::Lock::Timeout=120 -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"; }
+case "$1" in
+refresh) get update ;;
+upgrade) get -o APT::Status-Fd=1 upgrade --with-new-pkgs && get clean ;;
+vesktop)
+	[ "$(dpkg-deb -f "$2" Package) $(dpkg-deb -f "$2" Architecture)" = "vesktop arm64" ] || { echo "Not a Vesktop package" >&2; exit 1; }
+	dpkg --compare-versions "$(dpkg-deb -f "$2" Version)" gt "$(dpkg-query -Wf '${Version}' vesktop)" || { echo "Not a newer Vesktop" >&2; exit 1; }
+	get -o APT::Status-Fd=1 install "$2" ;;
+*) echo "a9-packages refresh | upgrade | vesktop FILE" >&2; exit 2 ;;
+esac

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Sky
+Comment=The satellites above and your position
+Exec=/usr/local/bin/sky
+Icon=local.a9.Sky
+Categories=Utility;
+Keywords=gps;satellites;location;position;
+StartupWMClass=local.a9.Sky

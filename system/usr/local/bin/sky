@@ -1,0 +1,142 @@
+#!/usr/bin/python3
+"""Sky: the satellites above, as the phone's own receiver hears them. The receiver runs only while this window is open and shown; nothing leaves the phone."""
+import json, math, os, pathlib, socket, sys, threading, time
+sys.path.insert(0, "/usr/local/lib/a9")
+from endfield import *
+NMEA = os.environ.get("SKY_NMEA", "/run/a9-gps/nmea"); COMPASS = pathlib.Path.home() / ".local/state/compass.json"; NORTH = float(os.environ.get("SKY_NORTH", 0))          # degrees the compass points beside the map's north where you live; east is positive
+KINDS = {"GP": ("GPS", YELLOW, "round"), "GL": ("GLONASS", "#FF6A4D", "square"), "GA": ("Galileo", "#6CB8FF", "diamond"), "GB": ("BeiDou", "#7BE08A", "triangle"), "BD": ("BeiDou", "#7BE08A", "triangle"), "GQ": ("QZSS", "#C9A2FF", "round")}
+CSS = ".place { font-size: 27px; font-weight: 700; font-feature-settings: 'tnum'; letter-spacing: -.5px; } .fact { font-size: 22px; font-weight: 700; font-feature-settings: 'tnum'; } .tiny { font-size: 13px; }"
+
+
+class Sky:
+    """What the receiver's lines say, put together."""
+    def __init__(self): self.sats, self.part, self.used, self.fix, self.place, self.facts, self.since, self.took = {}, {}, set(), False, None, {}, time.monotonic(), None
+    def take(self, line):
+        body, _, check = line.strip().partition("*")
+        try:
+            sum_ = 0
+            for c in body[1:]: sum_ ^= ord(c)
+            if not body.startswith("$") or sum_ != int(check, 16): return
+        except ValueError: return
+        p = body.split(","); who, what = p[0][1:3], p[0][3:]; number = lambda s: float(s) if s else None
+        try:
+            if what == "GSV":
+                if p[2] == "1": self.part[who] = {}
+                for i in range(4, len(p) - 3, 4):
+                    if p[i]: self.part.setdefault(who, {})[int(p[i])] = (number(p[i + 1]), number(p[i + 2]), int(p[i + 3] or 0))
+                if p[1] == p[2]: self.sats[who] = self.part.get(who, {}); return "sky"
+            elif what == "GSA":
+                kind = {"1": "GP", "2": "GL", "3": "GA", "4": "GB", "5": "GQ"}.get(p[18] if len(p) > 18 else "", who); self.used = {u for u in self.used if u[0] != kind} | {(kind, int(n)) for n in p[3:15] if n}
+            elif what == "RMC":
+                self.fix = p[2] == "A"
+                if self.fix:
+                    turn = lambda v, n, side: (int(v[:n]) + float(v[n:]) / 60) * (-1 if side in "SW" else 1); self.place = (turn(p[3], 2, p[4]), turn(p[5], 3, p[6])); self.facts["speed"] = float(p[7] or 0) * 1.852; self.took = self.took or time.monotonic() - self.since
+                return "place"
+            elif what == "GGA" and p[9]: self.facts["height"] = float(p[9])
+            elif body.startswith("$GNACCURACY"): self.facts["within"] = float(p[1])
+        except (ValueError, IndexError): pass
+    def all(self): return [(k, n, *v) for k, there in self.sats.items() for n, v in there.items()]
+    def is_used(self, k, n): return any(u[1] == n and (u[0] == k or {u[0], k} <= {"GB", "BD"}) for u in self.used) and self.fix
+
+
+class Ear(threading.Thread):
+    def __init__(self, tell): super().__init__(daemon=True); self.tell, self.on, self.go, self.s = lambda *a: GLib.idle_add(lambda: (tell(*a), False)[1]), True, threading.Event(), None
+    def listen(self, yes):
+        if yes: self.go.set()
+        else:
+            self.go.clear()
+            if self.s: self.s.shutdown(socket.SHUT_RDWR)
+    def run(self):
+        while self.on:
+            self.go.wait(); self.s = socket.socket(socket.AF_UNIX)
+            try:
+                self.s.connect(NMEA); self.tell("open", None)
+                for line in self.s.makefile("r", encoding="ascii", errors="replace"): self.tell("line", line)
+            except OSError as e: self.tell("closed", e)
+            self.s.close(); self.s = None; time.sleep(1)
+
+
+def heading():
+    """Where the top of the phone points, from the compass set up in Phone Test, or None."""
+    iio = {(d / "name").read_text().strip(): d for d in pathlib.Path("/sys/bus/iio/devices").glob("iio:device*")}; f = json.loads(COMPASS.read_text()); read = lambda d, n: float((d / n).read_text()); d, a = iio["mmc5603"], iio["da280"]; k = read(d, "in_magn_scale") * 100
+    m = [(read(d, f"in_magn_{c}_raw") - 524288) * k for c in "xyz"]; m = [f["signs"][i] * (m[f["order"][i]] - f["centre"][f["order"][i]]) for i in range(3)]; g = [read(a, f"in_accel_{c}_raw") for c in "xyz"]
+    cross = lambda u, v: [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]; norm = lambda u: [x / (math.hypot(*u) or 1) for x in u]; g = norm(g); e = norm(cross(m, g)); n = cross(g, e); return math.atan2(e[1], n[1]) + math.radians(NORTH)
+
+
+def mark(c, kind, x, y, r):
+    c.new_path()
+    if kind == "square": c.rectangle(x - r * .88, y - r * .88, r * 1.76, r * 1.76)
+    elif kind == "diamond": c.move_to(x, y - r * 1.2); c.line_to(x + r * 1.2, y); c.line_to(x, y + r * 1.2); c.line_to(x - r * 1.2, y); c.close_path()
+    elif kind == "triangle": c.move_to(x, y - r * 1.2); c.line_to(x + r * 1.15, y + r * .85); c.line_to(x - r * 1.15, y + r * .85); c.close_path()
+    else: c.arc(x, y, r, 0, 7)
+
+
+class App(Adw.Application):
+    def __init__(self): super().__init__(application_id="local.a9.Sky"); self.window = None; self.sky, self.turn, self.goal, self.sweep = Sky(), 0., 0., 0.
+    def do_activate(self):
+        if self.window: return self.window.present()
+        dress(CSS); self.place = label("Searching", "place", align=0, wrap=False); self.about = label("", "dim", align=0); self.about.set_size_request(-1, 40); self.about.set_yalign(0)
+        self.area = Gtk.DrawingArea(hexpand=True, vexpand=True, content_height=330); self.area.set_draw_func(self.draw); self.bars = Gtk.DrawingArea(hexpand=True, content_height=104); self.bars.set_draw_func(self.draw_bars)
+        self.facts = {}; row = box(across=True, even=True, gap=10)
+        for k, n in (("seen", "heard"), ("used", "in use"), ("height", "above sea"), ("within", "accuracy")): v = label("-", "fact", wrap=False); self.facts[k] = v; row.append(box(v, label(n, "dim", "tiny", wrap=False), gap=0))
+        self.copy = button("Copy position", self.take, "soft"); self.copy.set_sensitive(False); self.follow = Gtk.ToggleButton(label="Turn with me"); self.follow.add_css_class("soft"); self.follow.connect("toggled", self.followed)
+        page = margins(box(box(self.place, self.about, gap=2, classes=("now",)), self.area, self.bars, row, box(self.copy, self.follow, across=True, even=True, gap=10), gap=12)); view = Adw.ToolbarView(content=page); view.add_top_bar(Adw.HeaderBar(title_widget=label("Sky", "value"))); self.toasts = Adw.ToastOverlay(child=view)
+        self.window = Adw.ApplicationWindow(application=self, title="Sky", content=self.toasts, default_width=420, default_height=860); self.window.connect("close-request", lambda *_: (self.ear.listen(False), False)[1]); self.window.connect("notify::suspended", lambda w, _: self.ear.listen(not w.is_suspended()))
+        self.ear = Ear(self.told); self.ear.start(); self.ear.listen(True); self.fresh(); GLib.timeout_add(80, self.tick); self.window.present()
+
+    def told(self, what, value):
+        if what == "closed": self.place.set_label("No receiver"); self.about.set_label("The GPS service does not answer. It starts by itself; wait a moment."); return
+        if what == "open": self.sky.since = time.monotonic(); return self.fresh()
+        if self.sky.take(value): self.fresh()
+    def fresh(self):
+        s = self.sky; there = [x for x in s.all() if x[4]]; n = len(there); used = sum(s.is_used(k, i) for k, i, *_ in there); gone = int(time.monotonic() - s.since)
+        if s.fix: self.place.set_label("{:.5f}, {:.5f}".format(*s.place)); self.about.set_label(f"Found in {s.took:.0f} seconds" + (f", moving at {s.facts['speed']:.0f} km/h" if s.facts.get("speed", 0) > 2 else ""))
+        else: self.place.set_label("Searching"); self.about.set_label(f"{gone // 60}:{gone % 60:02d}. " + ("Go to a window or outside; roofs and floors block satellites" if n < 4 else "Good signals. The first position can take a minute or two"))
+        self.facts["seen"].set_label(str(n)); self.facts["used"].set_label(str(used)); self.facts["height"].set_label(f"{s.facts['height']:.0f} m" if s.fix and "height" in s.facts else "-"); self.facts["within"].set_label(f"{s.facts['within']:.0f} m" if s.fix and "within" in s.facts else "-")
+        self.copy.set_sensitive(bool(s.fix)); self.area.queue_draw(); self.bars.queue_draw()
+    def take(self): self.window.get_clipboard().set("{:.6f}, {:.6f}".format(*self.sky.place)); self.toasts.add_toast(Adw.Toast(title="Position copied"))
+    def followed(self, b):
+        if not b.get_active(): self.goal = 0.; return
+        try: heading()
+        except (OSError, ValueError, KeyError): b.set_active(False); self.toasts.add_toast(Adw.Toast(title="Set the compass up first: Phone Test, Compass"))
+    def tick(self):
+        if self.follow.get_active():
+            try: self.goal = heading()
+            except (OSError, ValueError, KeyError): pass
+        d = (self.goal - self.turn + math.pi) % (2 * math.pi) - math.pi; move = abs(d) > .004
+        if move: self.turn += d * .25
+        if not self.sky.fix: self.sweep = (self.sweep + .055) % (2 * math.pi)
+        if move or not self.sky.fix: self.area.queue_draw()
+        return True
+
+    def draw(self, _, c, w, h):
+        """The sky from below: the middle is straight up, the edge the horizon."""
+        import cairo; R = min(w, h) / 2 - 16; c.translate(w / 2, h / 2); c.set_source_rgb(*rgb("#19191c")); c.arc(0, 0, R, 0, 7); c.fill(); c.set_line_width(1)
+        if not self.sky.fix:
+            for i in range(26): c.move_to(0, 0); a = self.sweep - i * .03 - math.pi / 2; c.arc(0, 0, R, a - .03, a); c.close_path(); c.set_source_rgba(*rgb(YELLOW), .16 * (1 - i / 26)); c.fill()
+        for k in (1, 2 / 3, 1 / 3): c.set_source_rgba(*rgb(WHITE), .22 if k == 1 else .1); c.arc(0, 0, R * k, 0, 7); c.stroke()
+        c.save(); c.rotate(-self.turn); c.set_source_rgba(*rgb(WHITE), .08)
+        for i in range(4): c.move_to(0, -R); c.line_to(0, R); c.stroke(); c.rotate(math.pi / 4)
+        c.restore(); c.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD); c.set_font_size(14)
+        def text(t, x, y, colour): e = c.text_extents(t); c.set_source_rgb(*rgb(colour)); c.move_to(x - e.width / 2 - e.x_bearing, y - e.height / 2 - e.y_bearing); c.show_text(t)
+        for i, t in enumerate("NESW"): a = i * math.pi / 2 - self.turn; text(t, math.sin(a) * (R - 14), -math.cos(a) * (R - 14), YELLOW if t == "N" else GREY)
+        c.set_font_size(10.5)
+        for k, n, up, side, s in sorted(self.sky.all(), key=lambda x: x[4]):
+            if up is None or side is None: continue
+            name, colour, kind = KINDS.get(k, (k, WHITE, "round")); a, r = math.radians(side) - self.turn, R * (90 - up) / 90; x, y = math.sin(a) * r, -math.cos(a) * r; mark(c, kind, x, y, 11)
+            if self.sky.is_used(k, n): c.set_source_rgb(*rgb(colour)); c.fill(); text(str(n), x, y, GROUND)
+            else: c.set_source_rgb(*rgb("#19191c")); c.fill_preserve(); c.set_source_rgba(*rgb(colour), .95 if s else .35); c.set_line_width(1.8); c.stroke(); text(str(n), x, y, WHITE if s else GREY)
+
+    def draw_bars(self, _, c, w, h):
+        """How strong each one is; filled bars carry the position."""
+        import cairo; there = sorted((x for x in self.sky.all() if x[4]), key=lambda x: (list(KINDS).index(x[0]) if x[0] in KINDS else 9, x[1])); c.select_font_face("Inter", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL); c.set_font_size(12); x = 0
+        for k in dict.fromkeys(KINDS[x[0]][0] for x in there if x[0] in KINDS):
+            _, colour, kind = next(v for v in KINDS.values() if v[0] == k); mark(c, kind, x + 6, 8, 5); c.set_source_rgb(*rgb(colour)); c.fill(); c.set_source_rgb(*rgb(GREY)); c.move_to(x + 17, 12); c.show_text(k); x += 30 + c.text_extents(k).x_advance
+        if not there: c.set_source_rgb(*rgb(GREY)); c.move_to(0, h / 2 + 4); c.show_text("No satellite heard yet"); return
+        one = min(26, w / len(there)); c.set_font_size(9.5)
+        for i, (k, n, _, _, s) in enumerate(there):
+            colour = KINDS.get(k, (k, WHITE, ""))[1]; tall = max(3, min(1, s / 50) * (h - 40)); c.rectangle(i * one + 1.5, h - 14 - tall, one - 3, tall); c.set_source_rgba(*rgb(colour), 1 if self.sky.is_used(k, n) else .38); c.fill()
+            if one > 13: c.set_source_rgb(*rgb(GREY)); e = c.text_extents(str(n)); c.move_to(i * one + (one - e.width) / 2, h - 2); c.show_text(str(n))
+
+
+App().run(sys.argv[:1])

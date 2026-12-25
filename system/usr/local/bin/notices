@@ -1,0 +1,131 @@
+#!/usr/bin/python3
+"""History: the notifications that came in, also those already swiped away, and which apps may only whisper.
+The shell writes ~/.local/state/denial/notices.jsonl and reads ~/.config/denial/notices.json."""
+import datetime, html, json, os, pathlib, re, sys, time
+sys.path.insert(0, "/usr/local/lib/a9")
+from endfield import *
+
+base = lambda name, folder: pathlib.Path(os.environ.get(name) or pathlib.Path.home() / folder) / "denial"
+LOG, SET = base("XDG_STATE_HOME", ".local/state") / "notices.jsonl", base("XDG_CONFIG_HOME", ".config") / "notices.json"
+KEEP = ((7, "7 days"), (30, "30 days"), (90, "90 days"), (0, "Keep nothing")); STEP = 60
+plain = lambda t: html.unescape(re.sub(r"<[^>]*>", "", re.sub(r"<br\s*/?>", "\n", t or ""))).strip()
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True); new = path.with_suffix(".new"); new.touch(0o600); new.write_text(text); new.replace(path)
+
+
+def settings():
+    try: d = json.loads(SET.read_text())
+    except (OSError, ValueError): d = {}
+    d = d if isinstance(d, dict) else {}
+    return {"keep": d["keep"] if isinstance(d.get("keep"), int) else 30, "quiet": [a for a in d.get("quiet") or [] if isinstance(a, str)]}
+
+
+def entries():
+    """Oldest first; what is older than the owner keeps goes away here."""
+    try: lines = LOG.read_text(errors="replace").splitlines()
+    except OSError: return []
+    old, out = time.time() - settings()["keep"] * 86400, []
+    for l in lines:
+        try: e = json.loads(l)
+        except ValueError: continue
+        if isinstance(e, dict) and isinstance(e.get("t"), (int, float)) and e["t"] >= old: out.append(e)
+    if len(out) < len(lines): write(LOG, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in out))
+    return out
+
+
+class Apps(dict):
+    """The name and icon of an app, by its desktop file or by what it calls itself."""
+    def __missing__(self, key):
+        info = None
+        for n in (key, key.lower()):
+            try: info = info or Gio.DesktopAppInfo.new(n + ".desktop")
+            except TypeError: pass
+        self[key] = (info and info.get_display_name(), info and info.get_icon()); return self[key]
+
+
+CSS = f"""
+.day {{ color: {WHITE}; font-size: 15px; font-weight: 700; margin-top: 10px; }}
+.head {{ color: {GREY}; font-size: 14px; }} .title {{ font-size: 16px; font-weight: 700; }}
+.line {{ padding: 10px 14px; }}
+radio:checked {{ background: {YELLOW}; color: {GROUND}; }}
+"""
+
+
+class App(Adw.Application):
+    def __init__(self): super().__init__(application_id="local.a9.Notices"); self.window = None
+
+    def do_activate(self):
+        if self.window: self.fill(); return self.window.present()
+        dress(CSS); self.known, self.shown = Apps(), STEP
+        self.window = Adw.ApplicationWindow(application=self, title="History", default_width=360, default_height=740)
+        self.find = Gtk.SearchEntry(placeholder_text="Search", hexpand=True); self.find.connect("search-changed", lambda *_: self.again())
+        top = margins(box(label("History", "huge", align=0, wrap=False), box(self.find, picture_button("preferences-system-symbolic", "Apps and storage", self.choices, "soft", "small"), across=True, gap=8), gap=10), top=14); top.set_margin_bottom(6)
+        self.list = margins(box(gap=8)); self.scroll = Gtk.ScrolledWindow(child=self.list, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        self.scroll.connect("edge-reached", lambda _, e: e == Gtk.PositionType.BOTTOM and self.more())
+        self.nav = Adw.NavigationView(); self.nav.add(Adw.NavigationPage(title="History", tag="home", child=box(top, self.scroll, gap=0)))
+        self.window.set_content(self.nav); self.fill(); self.window.present(); self.list.set_focusable(True); self.list.grab_focus()
+        LOG.parent.mkdir(parents=True, exist_ok=True); self.watch = Gio.File.new_for_path(str(LOG)).monitor_file(Gio.FileMonitorFlags.NONE, None); self.wait = 0
+        def changed(*_):
+            if not self.wait: self.wait = GLib.timeout_add(700, lambda: (setattr(self, "wait", 0), self.fill(), False)[-1])
+        self.watch.connect("changed", changed)
+
+    def fill(self): self.all = entries()[::-1]; self.show_list()
+    def again(self): self.shown = STEP; self.show_list(); self.scroll.get_vadjustment().set_value(0)
+    def more(self):
+        if self.shown < len(self.found): self.add(self.found[self.shown:self.shown + STEP]); self.shown += STEP
+
+    def who(self, e): name, icon = self.known[e.get("app") or ""]; return name or e.get("name") or e.get("app") or "Unknown", icon
+
+    def show_list(self):
+        while w := self.list.get_first_child(): self.list.remove(w)
+        self.day = None; words = self.find.get_text().lower().split()
+        self.found = [e for e in self.all if not words or all(w in f"{self.who(e)[0]} {e.get('title')} {e.get('text')}".lower() for w in words)]
+        if not self.found: self.list.append(margins(label("Nothing found." if words else "Nothing is kept. Change it under the gear." if not settings()["keep"] else "Notifications that come in from now on stay here, also after you swipe them away.", "dim", align=0), 0, 16))
+        self.add(self.found[:self.shown])
+
+    def add(self, some):
+        today = datetime.date.today()
+        for e in some:
+            t = datetime.datetime.fromtimestamp(e["t"])
+            if t.date() != self.day: self.day = t.date(); n = (today - self.day).days; self.list.append(label(["Today", "Yesterday"][n] if 0 <= n < 2 else f"{t:%A}, {t.day} {t:%B}", "day", align=0))
+            self.list.append(self.row(e, t))
+
+    def row(self, e, t):
+        name, icon = self.who(e); title, text = plain(e.get("title")), plain(e.get("text"))
+        picture = Gtk.Image(gicon=icon or Gio.ThemedIcon.new("preferences-system-notifications-symbolic"), pixel_size=30, valign=Gtk.Align.START)
+        who = label(name, "head", align=0, wrap=False); who.set_hexpand(True); who.set_ellipsize(Pango.EllipsizeMode.END)
+        what = box(box(who, label(f"{t:%-I:%M %p}", "head", wrap=False), across=True, gap=8), gap=2); what.set_hexpand(True); parts = []
+        for s, c, most in ((title, "title", 1), (text, "text", 2)):
+            if s: w = label(s, c, align=0); w.set_ellipsize(Pango.EllipsizeMode.END); w.set_lines(most); what.append(w); parts.append((w, most))
+        b = Gtk.Button(child=box(picture, what, across=True, gap=12)); b.add_css_class("line"); b.wide = False
+        def open_(*_):
+            b.wide = not b.wide
+            for w, most in parts: w.set_lines(-1 if b.wide else most); w.set_ellipsize(Pango.EllipsizeMode.NONE if b.wide else Pango.EllipsizeMode.END)
+        b.connect("clicked", open_); hold = Gtk.GestureLongPress()
+        def copy(g, *_): g.set_state(Gtk.EventSequenceState.CLAIMED); self.window.get_clipboard().set("\n".join(x for x in (title, text) if x)); who.set_label("Copied"); GLib.timeout_add(1200, lambda: who.set_label(name))
+        hold.connect("pressed", copy); b.add_controller(hold); return b
+
+    # apps and storage
+    def choices(self):
+        d, page = settings(), box(gap=8); page.append(label("How long", "day", align=0)); first = None
+        def keep(n): s = settings(); s["keep"] = n; write(SET, json.dumps(s)); self.fill()
+        for n, t in KEEP:
+            b = Gtk.CheckButton(label=t, active=d["keep"] == n, group=first); first = first or b; b.set_size_request(-1, 44); b.connect("toggled", lambda b, n=n: b.get_active() and keep(n)); page.append(b)
+        page.append(button("Forget everything now", self.forget, "soft")); page.append(label("Quiet apps", "day", align=0)); page.append(label("A quiet app does not pop up or light the screen. It still shows in the shade. Urgent messages always come through.", "dim", align=0))
+        def quiet(a, on): s = settings(); s["quiet"] = sorted({*s["quiet"], a} if on else {*s["quiet"]} - {a}); write(SET, json.dumps(s))
+        seen = {e.get("app") or e.get("name"): e for e in self.all if e.get("app") or e.get("name")}
+        for a in d["quiet"]: seen.setdefault(a, {"app": a})
+        for a, e in sorted(seen.items(), key=lambda x: self.who(x[1])[0].lower()):
+            name, icon = self.who(e); words = label(name, align=0); words.set_hexpand(True); s = Gtk.Switch(valign=Gtk.Align.CENTER, active=a in d["quiet"]); s.connect("notify::active", lambda s, _, a=a: quiet(a, s.get_active()))
+            line = box(Gtk.Image(gicon=icon or Gio.ThemedIcon.new("preferences-system-notifications-symbolic"), pixel_size=30), words, s, across=True, gap=12); line.set_size_request(-1, 52); page.append(line)
+        if not seen: page.append(label("Apps show up here after their first notification.", "dim", align=0))
+        head = Adw.HeaderBar(show_title=False); self.nav.push(Adw.NavigationPage(title="Apps and storage", tag="choices", child=box(head, Gtk.ScrolledWindow(child=margins(page), hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True), gap=0)))
+
+    def forget(self):
+        d = Adw.AlertDialog(heading="Forget everything?", body="The kept notifications are deleted from this phone."); d.add_response("cancel", "Cancel"); d.add_response("go", "Forget"); d.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.connect("response", lambda _, r: r == "go" and (LOG.unlink(missing_ok=True), self.fill())); d.present(self.window)
+
+
+if __name__ == "__main__": App().run(sys.argv[:1])

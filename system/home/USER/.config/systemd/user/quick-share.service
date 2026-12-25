@@ -1,0 +1,15 @@
+# Keeps the phone findable for Quick Share on Android phones nearby. The app is Packet; opening it shows what is running here
+[Unit]
+Description=Quick Share (Packet)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecCondition=/bin/sh -c 'flatpak info io.github.nozwock.Packet >/dev/null 2>&1'
+ExecStart=/usr/bin/flatpak run io.github.nozwock.Packet --background
+ExecStop=-/usr/bin/flatpak kill io.github.nozwock.Packet
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=graphical-session.target

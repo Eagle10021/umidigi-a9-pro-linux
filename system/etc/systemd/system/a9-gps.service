@@ -1,0 +1,16 @@
+[Unit]
+Description=Satellite position for GeoClue, only while an app asks
+After=start-wireless.service
+ConditionPathExists=/usr/local/lib/a9/gps/root/mnld
+
+[Service]
+ExecStartPre=/bin/sh -c '[ -e /dev/stpgps ] || insmod /usr/local/lib/a9/a9_gps.ko'
+ExecStart=/usr/local/sbin/gps-service
+Restart=on-failure
+RestartSec=20
+RuntimeDirectory=a9-gps
+RuntimeDirectoryPreserve=yes
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

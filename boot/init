@@ -6,6 +6,7 @@ export PATH=/bin
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
 mkdir -p /dev/pts /config; mount -t devpts pts /dev/pts; mount -t configfs none /config; mount -t debugfs dbg /sys/kernel/debug
 /bin/bootanim >/dev/null 2>&1 & anim=$!     # drawn until Denial takes the screen; it survives the change to the full system
+/bin/pressed 114 /tmp/volume-down & keys=$!     # held once the triangle shows: start from the card
 STAY=${stay:-300}
 grep -q dummy-virt /proc/device-tree/compatible && STAY=10 && dmesg -n 8   # emulator: short, with all text
 say() { echo "a9test: $*" >/dev/kmsg; }   # the kernel shows this on the screen too
@@ -47,7 +48,8 @@ say "SD slot: $([ -e /sys/bus/platform/drivers/mtk-msdc/11240000.mmc ] && echo y
 say "waiting for: $(cat /sys/kernel/debug/devices_deferred 2>/dev/null | cut -f1 | tr '\n' ' ')"
 for n in /proc/device-tree/reserved-memory/mblock-*framebuffer*; do [ -e "$n/reg" ] && say "bootloader picture: $(xxd -p "$n/reg" | tr -d '\n')"; done
 # The full system is on the phone's own storage (userdata, with the name a9internal) or on a card with a partition named a9root.
-# The phone's own comes first, except in the recovery image (/prefer-card), which is there for repairs.
+# The phone's own comes first; the card, if one with that name is in, when volume down is held, when the phone's own system is missing,
+# does not mount, has lost its start program or cannot be written any more, and in the recovery image (/prefer-card). Other cards are left alone.
 internal() {
     [ -e /sys/bus/platform/devices/11270000.ufs ] || return
     for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
@@ -64,20 +66,35 @@ card() {
         sleep 1
     done
 }
-root=
-if [ -e /prefer-card ]; then card; [ -n "$root" ] || internal; else internal; [ -n "$root" ] || card; fi
+# Mounts a system on /new; "whole" also asks for a start program and for a disk that takes writes
+writes() {
+    t=$(name /proc/sys/kernel/random/uuid); echo "$t" | dd of=/new/.start-check conv=fsync 2>/dev/null || return 1
+    echo 3 >/proc/sys/vm/drop_caches; [ "$(name /new/.start-check)" = "$t" ] && rm /new/.start-check     # read from the storage, not from memory
+}
+use() {
+    [ -n "$1" ] && mkdir -p /new || return 1
+    mount -t ext4 -o noatime "/dev/$1" /new || return 1
+    { [ -x /new/sbin/init ] || [ -L /new/sbin/init ]; } && { [ "$2" != whole ] || writes; } && return
+    umount /new; return 1
+}
+ready=
+for try in $([ -e /prefer-card ] || [ -e /tmp/volume-down ] && echo card:whole internal:any || echo internal:whole card:whole internal:any); do
+    root=; ${try%:*}
+    [ -e /tmp/volume-down ] && [ "$try" = internal:whole ] && { root=; card; [ -n "$root" ] && use "$root" whole && ready=1 && break; root=; internal; }    # pressed while the storage was coming up
+    [ -n "$root" ] || { say "${try%:*}: no system"; continue; }
+    use "$root" ${try#*:} && { ready=1; break; }
+    say "$root: not usable (${try#*:})"
+done
+kill $keys 2>/dev/null
 # Only the partition Linux runs from may be changed; the kernel has a lock of its own as well
 for d in /sys/class/block/sd*[0-9]; do [ -e "$d" ] && [ "${d##*/}" != "$root" ] && blockdev --setro "/dev/${d##*/}"; done
-if [ -n "$root" ] && mkdir -p /new && mount -t ext4 -o noatime "/dev/$root" /new; then
-    if [ -x /new/sbin/init ] || [ -L /new/sbin/init ]; then
-        say "starting the system on $root"
-        kill $shell 2>/dev/null       # the serial shell loop would outlive this system
-        killall telnetd udhcpd 2>/dev/null
-        umount /config /sys/kernel/debug /dev/pts 2>/dev/null
-        for m in proc sys dev; do mount --move /$m /new/$m; done
-        exec switch_root /new /sbin/init
-    fi
-    umount /new
+if [ -n "$ready" ]; then
+    say "starting the system on $root"
+    kill $shell 2>/dev/null       # the serial shell loop would outlive this system
+    killall telnetd udhcpd 2>/dev/null
+    umount /config /sys/kernel/debug /dev/pts 2>/dev/null
+    for m in proc sys dev; do mount --move /$m /new/$m; done
+    exec switch_root /new /sbin/init
 fi
 
 kill $anim 2>/dev/null; sleep 1; dmesg -n 8     # no full system: show the text again

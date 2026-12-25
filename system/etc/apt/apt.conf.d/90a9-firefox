@@ -1,0 +1,1 @@
+DPkg::Post-Invoke { "/usr/local/sbin/a9-firefox-identity || true"; };

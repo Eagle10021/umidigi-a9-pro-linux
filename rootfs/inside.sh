@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs in the container of rootfs/build.sh
 set -e; cd /w; install -d /etc/apt/keyrings; cp rootfs/denial.asc /etc/apt/keyrings/denial.asc
-trap 'chown -R "$(stat -c %u:%g /w/rootfs)" /w/out/card.img /w/out/rootfs.tar 2>/dev/null' EXIT
+trap 'chown -R "$(stat -c %u:%g /w/rootfs)" /w/out/card.img /w/out/rootfs.tar 2>/dev/null || true' EXIT
 mmdebstrap --arch=arm64 --variant=important --format=tar --aptopt='Acquire::Retries "3"' --include="$(grep -v '^#' rootfs/packages.txt | tr '\n' ' ' | sed 's/ *$//; s/  */,/g')" \
   --setup-hook='install -Dm644 /etc/apt/keyrings/denial.asc "$1/etc/apt/keyrings/denial.asc"' \
   --customize-hook='mkdir "$1/setup"; cp -r /w/system /w/apps /w/out/modules /w/backup/firmware /w/backup/calibration /w/out/key.pub /w/rootfs/customize.sh "$1/setup/"; NAME="$NAME" COUNTRY="$COUNTRY" NEWUSER="$NEWUSER" chroot "$1" bash /setup/customize.sh; rm -r "$1/setup"' \

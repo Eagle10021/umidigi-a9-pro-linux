@@ -1,0 +1,130 @@
+#!/usr/bin/python3
+"""GPS: runs MediaTek's position program, which speaks to the receiver in the wireless chip, and hands out what it finds as NMEA lines.
+
+Whoever connects to /run/a9-gps/nmea gets them; the receiver is on only while somebody is connected. The program is Android's and
+closed, so it lives in a folder of its own, as a user without rights, without any network and without the phone's files.
+gps-service try SECONDS   runs it once and prints what comes, for testing"""
+import shutil, ctypes, fcntl, os, pathlib, selectors, signal, socket, struct, subprocess, sys, time
+ROOT, WHO, LINE, OUT = pathlib.Path("/usr/local/lib/a9/gps"), 60990, 155, "/run/a9-gps/nmea"
+name = lambda n: ("\0" + n).ljust(108, "\0")                # Android's names are filled up with zeros
+libc = ctypes.CDLL(None, use_errno=True)
+say = lambda *a: print(*a, flush=True)
+
+
+class Amplifier:
+    """The antenna's amplifier hangs on a pin of the processor, high is on."""
+    def __init__(self):
+        self.fd = None
+        for chip in pathlib.Path("/dev").glob("gpiochip*"):
+            with open(chip, "rb") as f:
+                info = bytearray(68); fcntl.ioctl(f, 0x8044B401, info)
+                if struct.unpack_from("I", info, 64)[0] < 180: continue
+                # struct gpiohandle_request: 64 lines, flags, 64 default values, label, count, descriptor
+                ask = struct.pack("64I", LINE, *[0] * 63) + struct.pack("I", 2) + bytes([1]) + bytes(63) + b"gps amplifier".ljust(32, b"\0") + struct.pack("Ii", 1, 0)
+                ask = bytearray(ask); fcntl.ioctl(f, 0xC16CB403, ask); self.fd = struct.unpack_from("i", ask, len(ask) - 4)[0]; return
+    def off(self):
+        if self.fd is not None: os.close(self.fd); self.fd = None
+
+
+class Receiver:
+    def __init__(self, heard, loud=False):
+        self.heard, self.loud, self.off_at, self.lines = heard, loud, None, 0
+        self.power = Amplifier(); self.box = pathlib.Path("/run/a9-gps/box"); self.enclose()
+        self.ear = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); self.ear.bind(name("mtk_mnl2hal")); self.ear.setblocking(False)
+        self.log = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); p = self.box / "dev/socket/logdw"; p.unlink(missing_ok=True); self.log.bind(str(p)); os.chmod(p, 0o666); self.log.setblocking(False)
+        self.program = subprocess.Popen(["/mnld"], preexec_fn=self.inside, env={"LD_LIBRARY_PATH": "/lib", "LD_PRELOAD": "/lib/answers.so", "ANDROID_DATA": "/data", "ANDROID_ROOT": "/system"}, cwd="/", stdin=subprocess.DEVNULL, executable="/mnld",
+                                        stdout=None if loud else subprocess.DEVNULL, stderr=None if loud else subprocess.DEVNULL)
+        self.begun = False; self.start_at = time.monotonic() + 1.5
+
+    def enclose(self):
+        """The program's own small world: its files read-only, the receiver, and a folder for its notes."""
+        b = self.box; b.mkdir(parents=True, exist_ok=True)
+        if not os.path.ismount(b):
+            subprocess.run(["mount", "--bind", "-o", "ro,nosuid", ROOT / "root", b], check=True)
+            subprocess.run(["mount", "-t", "tmpfs", "-o", "mode=755,size=1m,nosuid", "gps", b / "dev"], check=True)
+            subprocess.run(["mount", "-t", "proc", "-o", "ro,nosuid,nodev,noexec,hidepid=2", "gps", b / "proc"], check=True)        # its linker wants to see itself; other programs stay hidden
+            keep = pathlib.Path("/var/lib/a9-gps"); (keep / "gps").mkdir(parents=True, exist_ok=True); (keep / "log/gps").mkdir(parents=True, exist_ok=True)
+            for d in (keep / "gps", keep / "log", keep / "log/gps"): os.chown(d, WHO, WHO); os.chmod(d, 0o700)
+            subprocess.run(["mount", "--bind", "-o", "nosuid,nodev,noexec", keep, b / "data/vendor"], check=True)
+        d = b / "dev"; (d / "socket").mkdir(exist_ok=True)
+        for n, major, minor in (("null", 1, 3), ("zero", 1, 5), ("urandom", 1, 9), ("random", 1, 8)):
+            if not (d / n).exists(): os.mknod(d / n, 0o020666, os.makedev(major, minor)); os.chmod(d / n, 0o666)
+        s = os.stat("/dev/stpgps").st_rdev; g = d / "stpgps"
+        if not g.exists(): os.mknod(g, 0o020600, s)
+        os.chown(g, WHO, WHO)
+
+    def inside(self):
+        os.chroot(self.box); os.chdir("/"); os.setgroups([]); os.setresgid(WHO, WHO, WHO); os.setresuid(WHO, WHO, WHO); libc.prctl(38, 1, 0, 0, 0); libc.prctl(1, signal.SIGKILL)
+
+    def tell(self, what, more=b""):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            try: s.sendto(struct.pack("<ii", 1, what) + more, name("mtk_hal2mnl")); return True
+            except OSError as e: say("tell", what, e); return False
+
+    def time(self): self.tell(105, struct.pack("<qqi", int(time.time() * 1000), int(time.clock_gettime(time.CLOCK_BOOTTIME) * 1000), 500))
+
+    def step(self):
+        """To be called often. Tells whether it still lives."""
+        if self.program.poll() is not None: return False
+        if not self.begun and time.monotonic() > self.start_at: self.begun = all([self.tell(0), self.tell(101), self.tell(102)]); self.start_at = time.monotonic() + 1; self.time()
+        while True:
+            try: m = self.log.recv(8192)
+            except BlockingIOError: break
+            if self.loud: say("  log", m[12:].replace(b"\0", b" ").decode("latin1").strip()[:300])
+        while True:
+            try: m = self.ear.recv(65536)
+            except BlockingIOError: break
+            kind = struct.unpack_from("<i", m, 4)[0]
+            if kind == 104 and (at := m.find(b"$")) > 0:
+                for l in m[at:].split(b"\0")[0].decode("ascii", "replace").splitlines(): self.lines += 1; self.heard(l.strip())
+            elif kind == 301: self.time()
+            elif self.loud: say("  message", kind, len(m), m[8:60].hex())
+        return True
+
+    def end(self):
+        if self.program.poll() is None:
+            self.tell(103); time.sleep(.4); self.tell(104); time.sleep(.2); self.program.terminate()
+            try: self.program.wait(3)
+            except subprocess.TimeoutExpired: self.program.kill(); self.program.wait()
+        self.power.off(); self.ear.close(); self.log.close()
+
+
+def main():
+    os.makedirs("/run/a9-gps", exist_ok=True); door = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    # its names are only heard inside this network of nothing; the door below is a file and works across
+    if libc.unshare(0x40000000): raise OSError(ctypes.get_errno(), "no network of its own")
+    if sys.argv[1:2] == ["try"]:
+        r = Receiver(lambda l: say(l), True); end = time.monotonic() + float(sys.argv[2])
+        while time.monotonic() < end and r.step(): time.sleep(.05)
+        say("lines", r.lines, "program", r.program.poll()); r.end(); return
+    pathlib.Path(OUT).unlink(missing_ok=True); door.bind(OUT); shutil.chown(OUT, "geoclue", "@USER@"); os.chmod(OUT, 0o660); door.listen(8); door.setblocking(False)      # for GeoClue, which asks the owner before an app gets a place, and for the Sky app
+    guests, r, empty, again = [], None, 0, 0
+
+    def pass_on(l):
+        for g in guests[:]:
+            try: g.send((l + "\r\n").encode())
+            except BlockingIOError: pass
+            except OSError: guests.remove(g); g.close()
+    try:
+        while True:
+            # asleep while nobody asks
+            ready = selectors.DefaultSelector(); ready.register(door, selectors.EVENT_READ)
+            if ready.select(.1 if r else None):
+                g, _ = door.accept(); g.setblocking(False); guests.append(g)
+            ready.close()
+            for g in guests[:]:
+                try:
+                    if not g.recv(256): guests.remove(g); g.close()
+                except BlockingIOError: pass
+                except OSError: guests.remove(g); g.close()
+            now = time.monotonic(); empty = 0 if guests else empty or now
+            if guests and not r and now > again: say("on"); r = Receiver(pass_on)
+            if r and not r.step(): say("the program ended:", r.program.returncode); r.end(); r = None; again = now + 10
+            if r and empty and now - empty > 15: say("off"); r.end(); r = None
+            if not r and guests: time.sleep(.5)
+    finally:
+        if r: r.end()
+
+
+signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+main()

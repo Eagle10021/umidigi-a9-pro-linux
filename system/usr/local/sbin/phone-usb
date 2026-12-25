@@ -8,10 +8,14 @@ phone-usb mode power|files|internet|share       files: open the other phone's, o
 phone-usb tailscale on|off                      for what is plugged in now
 phone-usb remember on|off
 phone-usb menu                                  opens the menu again
+phone-usb shape stick FILE [writable] | keys | midi | off   what else the phone can be on the cable
 phone-usb set menu|tailscale on|off, set stop_at 10..50, forget ID
 
 A new phone starts with power only: nothing is shared until it is chosen."""
 import json, os, pathlib, re, socket, struct, subprocess, sys, threading, time
+sys.path.insert(0, "/usr/local/lib/a9/shape")
+try: import shape
+except ImportError: shape = None
 
 ROOT = pathlib.Path(os.environ.get("PHONE_USB_ROOT", "/"))
 TEST = ROOT != pathlib.Path("/")
@@ -114,7 +118,7 @@ class Usb:
     GRACE = 3       # seconds a loose plug may be away
 
     def __init__(self):
-        self.lock = threading.RLock(); self.now = None; self.opens = 0; self.error = ""; self.sharing = None; self.first = True; self.seen = None
+        self.lock = threading.RLock(); self.now = None; self.opens = 0; self.error = ""; self.sharing = None; self.first = True; self.seen = self.gone = self.shape = None
         try: self.kept = {**DEFAULT, **json.loads(KEPT.read_text())}
         except (OSError, ValueError): self.kept = json.loads(json.dumps(DEFAULT))
         RUN.mkdir(parents=True, exist_ok=True); self.clear_rules(); self.write_state()
@@ -136,7 +140,7 @@ class Usb:
     def state(self):
         now = self.now and {k: v for k, v in self.now.items() if k != "path"}
         if now: now |= {"charging": "other" if self.giving() else "self", "modes": PHONE_MODES if now["kind"] == "phone" else COMPUTER_MODES}
-        return {"self": NAME, "connected": now, "open": self.opens, "error": self.error, "settings": {k: self.kept[k] for k in ("menu", "tailscale", "stop_at")},
+        return {"self": NAME, "connected": now, "open": self.opens, "error": self.error, "shape": self.shape and {**self.shape, "connected": shape.connected()}, "settings": {k: self.kept[k] for k in ("menu", "tailscale", "stop_at")},
                 "remembered": [{"id": k, **v} for k, v in self.kept["remembered"].items()]}
 
     def write_state(self):
@@ -238,6 +242,32 @@ class Usb:
     def stop_sharing(self):
         if self.sharing: self.sharing.set(); self.sharing = None; self.clear_rules()
 
+    # being something else
+    def become(self, kind, *more):
+        """The phone's own USB device, with its network and folders, is away until the shape ends."""
+        if not shape: raise RuntimeError("This phone cannot do that yet")
+        if self.shape: self.phone_again()
+        if self.is_host() and not self.role("data_role", "device"): raise RuntimeError("The other phone keeps the computer's side to itself")
+        self.stop_sharing(); self.now = None; self.files("off")
+        try:
+            if not wait_for(lambda: not read(GADGET / "UDC"), 6): raise RuntimeError("The port is busy. Try again in a moment")
+            file = more[0] if more else None; self.shape = {"kind": kind, "file": file, "writable": "writable" in more[1:], "seen": self.attached()}
+            self.shape |= shape.begin(kind, file, self.shape["writable"]); say("now a", kind, file or "")
+        except BaseException: self.phone_again(); raise
+
+    def phone_again(self):
+        self.shape = None; self.now = self.seen = self.gone = None
+        try: shape.end()
+        finally: self.files("files")
+        say("a phone again")
+
+    def watch_shape(self):
+        """It may be chosen before plugging in. Pulling the cable out ends it; a computer that restarts does not."""
+        if self.attached(): self.shape["seen"], self.gone = True, None
+        elif self.shape["seen"]:
+            self.gone = self.gone or time.monotonic()
+            if time.monotonic() - self.gone > 10: self.phone_again()
+
     # power
     def charge(self, who):
         if who == "other" and self.battery() <= self.kept["stop_at"]: raise RuntimeError(f"{NAME} is at {self.battery()} %, too low to charge others")
@@ -262,7 +292,7 @@ class Usb:
         with self.lock:
             self.error = ""
             try: self.do(words)
-            except (RuntimeError, ValueError, OSError) as error: self.error = str(error); say(*words, "->", error)
+            except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as error: self.error = str(error); say(*words, "->", error)
             self.write_state(); return self.state()
 
     def do(self, words):
@@ -270,6 +300,9 @@ class Usb:
         match words:
             case ["show"]: return
             case ["menu"]: self.opens += 1
+            case ["shape", "off"]: self.shape and self.phone_again()
+            case ["shape", "stick", _] | ["shape", "stick", _, "writable"] | ["shape", "keys" | "midi"]: self.become(*words[1:])
+            case ["shape", *_]: raise ValueError("unknown shape")
             case ["set", ("menu" | "tailscale") as key, ("on" | "off") as value]: self.kept[key] = on[value]; self.save()
             case ["set", "stop_at", value] if value.isdigit() and 10 <= int(value) <= 50: self.kept["stop_at"] = int(value); self.save()
             case ["forget", ident]:
@@ -298,17 +331,19 @@ class Usb:
     def look(self):
         """Once a second. A loose plug that comes back within three seconds is the same visit."""
         with self.lock:
-            if self.attached():
+            if self.shape: self.watch_shape()
+            elif self.attached():
                 if self.now is None and self.seen is None: self.seen = time.monotonic(); self.plugged_in()
                 elif self.now is None and time.monotonic() - self.seen > 5 and (self.connected_to_host() or phone()): self.plugged_in()
                 self.gone = None; self.watch_battery()
             elif self.seen is not None:
-                self.gone = getattr(self, "gone", None) or time.monotonic()
+                self.gone = self.gone or time.monotonic()
                 if self.now is None or time.monotonic() - self.gone > self.GRACE: self.pulled_out(); self.seen = self.gone = None
             self.write_state()
 
 
 def serve():
+    if shape and not TEST: shape.end()
     usb = Usb(); usb.files("files"); SOCKET.unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX) as s:
         s.bind(str(SOCKET)); SOCKET.chmod(0o660)
@@ -324,7 +359,7 @@ def serve():
         threading.Thread(target=answer, daemon=True).start()
         while True:
             try: usb.look()
-            except (OSError, RuntimeError, ValueError) as error:
+            except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                 say("look:", error); usb.error = str(error); usb.write_state()
             time.sleep(1)
 
