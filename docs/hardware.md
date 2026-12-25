@@ -44,6 +44,7 @@ The kernel refuses to write anywhere on the internal storage except `boot`, `rec
 - A restart now and then takes about 50 seconds, because the bootloader records a crash when the storage is not left awake.
 - One start out of about fifteen froze after ten seconds. The likely cause is powering down idle cores while Wi-Fi and USB were still being set up; `deep-idle` now waits 45 seconds. That has not been proven.
 - One display frame stays black when Denial takes over from the start animation.
+- Wi-Fi at 5 GHz lost packets in 29 of 101 checks, at 2.4 GHz in none of 78, with the same access point. The driver ignores NetworkManager's `band` setting; pinning the 2.4 GHz radio works: `nmcli connection modify NAME 802-11-wireless.bssid ADDRESS`.
 - The thermometer reads a hand a few degrees too low.
 - Only one of the two microphones is loud enough.
 - The USB menu asks what a cable should do. Charging another phone needs a kernel change that is not in here yet.
