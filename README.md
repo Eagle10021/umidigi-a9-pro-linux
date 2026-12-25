@@ -47,7 +47,8 @@ You can try it from an SD card first and keep Android as it is.
 | **Wi-Fi and Bluetooth** | 2.4 and 5 GHz. On the tested phone 2.4 GHz is steadier |
 | **Sound** | Speaker, earpiece, main microphone and vibration. The second microphone is faint, a headset is untested |
 | **Sensors** | Light, motion, compass, and the thermometer on the back. The gyroscope is calculated, as it was in Android |
-| **Buttons and light** | The side button does what you choose. Flashlight with brightness |
+| **Buttons and light** | The side button, and the power button pressed twice, do what you choose. Flashlight with brightness |
+| **Front camera** | Photos of 2156 x 2880, with timer, and brightness by a tap. The app is part of this repository |
 | **Fingerprint sensor** | Taps, holds and swipes. It cannot unlock the phone |
 | **Battery** | Level, charging, and a limit at 60 or 80 %. Fast charging is built but untested |
 | **Always-on display** | With your pictures, and a double tap to wake |
@@ -56,7 +57,8 @@ You can try it from an SD card first and keep Android as it is.
 **Not finished**
 
 - **Deep sleep** works, but has only been tested for up to 16 minutes at a time, so it is off until you switch it on in Settings. Without it the phone draws about 270 mA with the screen dark, which empties the battery in well under a day.
-- **Cameras, FM radio and GPS** do not work yet.
+- **FM radio and GPS** do not work yet, nor do the four cameras on the back.
+- **The front camera** takes photos, not videos.
 - **Calls, SMS and mobile data** do not work, and nobody is working on them.
 
 The [hardware notes](docs/hardware.md) list every chip, its driver, the known problems, and what cost the most time to find out.

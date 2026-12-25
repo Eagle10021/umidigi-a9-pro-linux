@@ -1,18 +1,73 @@
+diff --git a/compositor/authentication/src/lib.rs b/compositor/authentication/src/lib.rs
+index 3c36929..f5912d9 100644
+--- a/compositor/authentication/src/lib.rs
++++ b/compositor/authentication/src/lib.rs
+@@ -1260,6 +1260,17 @@ impl AuthenticationController {
+         lock_session(&self.shared);
+     }
+ 
++    /// Opens a lock screen that a swipe opens too: the account has neither
++    /// password nor fingerprint, and there is no PIN. The worker checks all
++    /// of it again before it unlocks.
++    pub fn open_without_credential(&self) {
++        let free = lock_unpoisoned(&self.shared.state).account_credential
++            == lock_capability::Capability::Unavailable;
++        if self.locked() && free && configured_pin_length() == 0 {
++            self.begin(false);
++        }
++    }
++
+     /// The reader arms only while the lock screen offers the fingerprint. A
+     /// session that is not locked keeps the default every lock starts from.
+     fn offer_fingerprint(&self, offered: bool) {
 diff --git a/compositor/src/bin/deniald.rs b/compositor/src/bin/deniald.rs
-index cf65f9d..9c34d40 100644
+index cf65f9d..10c1b6f 100644
 --- a/compositor/src/bin/deniald.rs
 +++ b/compositor/src/bin/deniald.rs
-@@ -124,6 +124,8 @@ mod settings;
+@@ -124,6 +124,10 @@ mod settings;
  mod settings_watch;
  #[path = "deniald/sleep_transition.rs"]
  mod sleep_transition;
++#[path = "deniald/power_double_press.rs"]
++mod power_double_press;
 +#[path = "deniald/start_picture.rs"]
 +mod start_picture;
  #[path = "deniald/startup.rs"]
  mod startup;
  #[path = "deniald/sync_file_deadline.rs"]
+diff --git a/compositor/src/bin/deniald/dpms.rs b/compositor/src/bin/deniald/dpms.rs
+index 50ae700..2c418c3 100644
+--- a/compositor/src/bin/deniald/dpms.rs
++++ b/compositor/src/bin/deniald/dpms.rs
+@@ -190,6 +190,16 @@ pub(super) fn synchronize_power_button(scanouts: &[Scanout], events: &mut Runtim
+     if events.power_button.take_screenshot() {
+         events.screenshot_requested = true;
+     }
++    if events.power_button.take_double_press() {
++        // The first press may have woken the lock screen. Where a swipe would
++        // open it, the action need not wait behind it.
++        if let Some(authentication) = events.authentication.as_ref() {
++            authentication.open_without_credential();
++        }
++        crate::power_double_press::tell();
++        info!("power button double press");
++        return;
++    }
+     synchronize_phone_with_desk(events, Instant::now());
+     let phone = events.idle_policy.phone_output();
+     // In the mobile shell a lit screen goes dark on release, so Volume Down
+@@ -227,6 +237,9 @@ pub(super) fn synchronize_power_button(scanouts: &[Scanout], events: &mut Runtim
+         }
+         return;
+     }
++    if lit && mobile && events.power_button.awaits_second_press(Instant::now()) {
++        return;
++    }
+     // A lit screen acts on release while a long press can still come.
+     if !events
+         .power_button
 diff --git a/compositor/src/bin/deniald/output_control.rs b/compositor/src/bin/deniald/output_control.rs
-index 7e7f8e1..949042b 100644
+index 7e7f8e1..2349a18 100644
 --- a/compositor/src/bin/deniald/output_control.rs
 +++ b/compositor/src/bin/deniald/output_control.rs
 @@ -629,6 +629,9 @@ pub(super) type ShellControlReply = Result<(), OutputControlFailure>;
@@ -25,7 +80,25 @@ index 7e7f8e1..949042b 100644
  }
  
  #[derive(Debug)]
-@@ -2286,6 +2289,12 @@ fn handle_connection(
+@@ -846,6 +849,9 @@ pub(super) enum ControlEvent {
+     /// `windows.get`: the windows, idle inhibitors and game window, built
+     /// once on the main loop.
+     Windows(mpsc::SyncSender<super::wayland_frontend::WindowsReport>),
++    /// Mint a token with which an app the user asked for may come to the
++    /// front; none while the session is locked.
++    LaunchToken(mpsc::SyncSender<Option<String>>),
+     /// Show the color tuning editor.
+     OpenColorTuning,
+     /// Show it again once the shell restarted for the desktop look.
+@@ -2032,6 +2038,7 @@ fn handle_connection(
+     let response = match request.method.as_str() {
+         "outputs.get" => success_response(request.id, publisher.snapshot()),
+         "windows.get" => windows_report(request.id, events),
++        "launch.token" => launch_token(request.id, events),
+         "wallpaper.status" => success_response(request.id, publisher.wallpaper_status()),
+         "color.correction.get" => success_response(
+             request.id,
+@@ -2286,6 +2293,12 @@ fn handle_connection(
          "shell.lockScreen.edit" => {
              queue_shell_control(request.id, ShellControlCommand::EditLockScreen, events)
          }
@@ -38,11 +111,104 @@ index 7e7f8e1..949042b 100644
          "settings.document.get" => {
              queue_settings(request.id, SettingsControlCommand::ReadDocument, events)
          }
+@@ -2960,6 +2973,19 @@ const GAME_REPORT_TIMEOUT: Duration = Duration::from_millis(250);
+ 
+ /// The session's windows, what holds idling off, and the game window with
+ /// the floors its threads have. Read-only, built when asked.
++/// For the user's own programs that open apps on a button or gesture.
++fn launch_token(id: u64, events: &SyncSender<ControlEvent>) -> Value {
++    let (reply, result) = mpsc::sync_channel(1);
++    if events.try_send(ControlEvent::LaunchToken(reply)).is_err() {
++        return error_response(Some(id), "busy", "the compositor takes no requests now");
++    }
++    match result.recv_timeout(SYSTEM_CONTROL_TIMEOUT) {
++        Ok(Some(token)) => success_response(id, json!({ "token": token })),
++        Ok(None) => error_response(Some(id), "locked", "the session is locked"),
++        Err(_) => error_response(Some(id), "timeout", "the compositor did not answer in time"),
++    }
++}
++
+ fn windows_report(id: u64, events: &SyncSender<ControlEvent>) -> Value {
+     let (reply, result) = mpsc::sync_channel(1);
+     match events.try_send(ControlEvent::Windows(reply)) {
+diff --git a/compositor/src/bin/deniald/power_double_press.rs b/compositor/src/bin/deniald/power_double_press.rs
+new file mode 100644
+index 0000000..80037fa
+--- /dev/null
++++ b/compositor/src/bin/deniald/power_double_press.rs
+@@ -0,0 +1,50 @@
++//! What pressing the phone's power button twice does is chosen in Settings and
++//! done by the program `side-button`, which knows the actions.
++
++use std::io::Write;
++use std::os::unix::fs::OpenOptionsExt;
++
++const PIPE: &str = "/run/finger";
++
++/// Whether the button has an action for two presses. The file is read at
++/// every press, so a change counts at once.
++pub(crate) fn configured() -> bool {
++    std::env::var_os("HOME")
++        .map(|home| std::path::Path::new(&home).join(".config/side-button.conf"))
++        .and_then(|path| std::fs::read_to_string(path).ok())
++        .is_some_and(|text| has_action(&text))
++}
++
++fn has_action(text: &str) -> bool {
++    text.lines()
++        .filter(|line| !line.starts_with('#'))
++        .filter_map(|line| line.split_once('='))
++        .filter(|(key, _)| key.trim() == "power twice")
++        .last()
++        .is_some_and(|(_, action)| !matches!(action.trim(), "" | "nothing"))
++}
++
++/// Never waits: without the program, opening the pipe fails.
++pub(crate) fn tell() {
++    let told = std::fs::OpenOptions::new()
++        .write(true)
++        .custom_flags(libc::O_NONBLOCK)
++        .open(PIPE)
++        .and_then(|mut pipe| pipe.write_all(b"P"));
++    if let Err(error) = told {
++        tracing::warn!(%error, "nothing listens for the power button's double press");
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::has_action;
++
++    #[test]
++    fn reads_the_action() {
++        assert!(has_action("once = flashlight\npower twice = open camera\n"));
++        assert!(!has_action("power twice = nothing\n"));
++        assert!(!has_action("# power twice = flashlight\ntwice = thermometer\n"));
++        assert!(!has_action(""));
++    }
++}
 diff --git a/compositor/src/bin/deniald/runtime_state.rs b/compositor/src/bin/deniald/runtime_state.rs
-index 1bbea50..146e3e4 100644
+index 1bbea50..6e706a9 100644
 --- a/compositor/src/bin/deniald/runtime_state.rs
 +++ b/compositor/src/bin/deniald/runtime_state.rs
-@@ -286,6 +286,11 @@ impl RuntimeState {
+@@ -263,6 +263,16 @@ impl RuntimeState {
+                     warn!(%error, "could not save the display color settings");
+                 }
+             }
++            ControlEvent::LaunchToken(reply) => {
++                let token = if self.client_activation_permitted() {
++                    self.wayland
++                        .as_mut()
++                        .map(wayland_frontend::WaylandFrontend::create_launch_activation_token)
++                } else {
++                    None
++                };
++                let _ = reply.try_send(token);
++            }
+             ControlEvent::Windows(reply) => {
+                 let mut report = self
+                     .wayland
+@@ -286,6 +296,11 @@ impl RuntimeState {
                          ShellControlCommand::EditLockScreen => {
                              self.queue_shell_action(wire::ShellAction::LockScreenEditor, None)
                          }
@@ -220,7 +386,7 @@ index f108b0a..06e0f72 100644
              let (_, state) = current_scanout_state(scanout, &swapchains)?;
              scanout
 diff --git a/compositor/src/bin/deniald/wayland_frontend/input.rs b/compositor/src/bin/deniald/wayland_frontend/input.rs
-index 786bcb6..e7cad05 100644
+index 786bcb6..c62f4e7 100644
 --- a/compositor/src/bin/deniald/wayland_frontend/input.rs
 +++ b/compositor/src/bin/deniald/wayland_frontend/input.rs
 @@ -545,6 +545,7 @@ fn shell_named_key_stroke(
@@ -231,6 +397,18 @@ index 786bcb6..e7cad05 100644
          "Alt" => Some(56),
          "Super" => Some(125),
          "BackSpace" | "Backspace" => Some(14),
+@@ -2599,6 +2600,11 @@ fn process_input_event(
+             );
+         }
+         if key_event.key_code().raw() == 116 + 8 {
++            if key_event.state() == KeyState::Pressed {
++                state
++                    .power_button
++                    .set_double_press(chords && crate::power_double_press::configured());
++            }
+             state.power_button.note_key(
+                 key_event.device().sysname(),
+                 key_event.state() == KeyState::Pressed,
 diff --git a/compositor/src/bin/deniald/wayland_frontend/insets.rs b/compositor/src/bin/deniald/wayland_frontend/insets.rs
 index a4d67b0..edf6050 100644
 --- a/compositor/src/bin/deniald/wayland_frontend/insets.rs
@@ -346,3 +524,160 @@ index 1ae72cf..51d5aec 100644
      pub(crate) fn software_keyboard_state(&self) -> SoftwareKeyboardState {
          let input_method = self.input_method.serves_editor();
          let mut state = self.text_input.software_keyboard_state();
+diff --git a/compositor/system-controls/src/idle_policy.rs b/compositor/system-controls/src/idle_policy.rs
+index 479a1b3..f045a24 100644
+--- a/compositor/system-controls/src/idle_policy.rs
++++ b/compositor/system-controls/src/idle_policy.rs
+@@ -479,8 +479,16 @@ pub struct PowerButton {
+     /// When the press still held becomes a long press. It counts only while
+     /// its toggle still waits for the release.
+     long_press_at: Option<Instant>,
++    /// Whether pressing twice does something of its own.
++    double_press: bool,
++    /// Until when another press makes the last one a double press.
++    second_press_until: Option<Instant>,
++    double_press_requested: bool,
+ }
+ 
++/// How soon the second press of a double press follows the first.
++const DOUBLE_PRESS: Duration = Duration::from_millis(350);
++
+ /// Where a Volume Down transition goes.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub enum VolumeDownRoute {
+@@ -504,9 +512,22 @@ impl PowerButton {
+                     // A press that still waits never reaches the seat.
+                     self.volume_down_taken = std::mem::take(&mut self.volume_down_held_back);
+                     self.long_press_at = None;
++                } else if self
++                    .second_press_until
++                    .take()
++                    .is_some_and(|until| now < until)
++                {
++                    // Takes the first press's toggle too, if it still waits.
++                    self.toggle_pending = false;
++                    self.long_press_at = None;
++                    self.double_press_requested = true;
+                 } else {
+                     self.toggle_pending = !self.toggle_pending;
+                     self.long_press_at = now.checked_add(LONG_PRESS);
++                    self.second_press_until = self
++                        .double_press
++                        .then(|| now.checked_add(DOUBLE_PRESS))
++                        .flatten();
+                 }
+             }
+         } else {
+@@ -536,6 +557,7 @@ impl PowerButton {
+             // Power's toggle waits for its release; the chord cancels it.
+             self.toggle_pending = false;
+             self.long_press_at = None;
++            self.second_press_until = None;
+             self.screenshot_requested = true;
+             self.volume_down_taken = true;
+             return VolumeDownRoute::Take;
+@@ -573,15 +595,38 @@ impl PowerButton {
+             return false;
+         }
+         self.long_press_at = None;
++        self.second_press_until = None;
+         self.toggle_pending = false;
+         true
+     }
+ 
++    /// Without a double press, a press acts as soon as it can.
++    pub fn set_double_press(&mut self, enabled: bool) {
++        self.double_press = enabled;
++    }
++
++    pub fn take_double_press(&mut self) -> bool {
++        std::mem::take(&mut self.double_press_requested)
++    }
++
++    /// Whether the press that would turn the screen off may still become a
++    /// double press.
++    pub fn awaits_second_press(&self, now: Instant) -> bool {
++        self.toggle_pending && self.second_press_until.is_some_and(|until| now < until)
++    }
++
+     pub fn limit_dispatch_timeout(&self, now: Instant, timeout: Duration) -> Duration {
+-        match self.long_press_at {
+-            Some(at) if self.toggle_pending => timeout.min(at.saturating_duration_since(now)),
+-            _ => timeout,
++        if !self.toggle_pending {
++            return timeout;
+         }
++        // A deadline that has passed no longer wakes the loop.
++        let second = self.second_press_until.filter(|until| now < *until);
++        self.long_press_at
++            .into_iter()
++            .chain(second)
++            .fold(timeout, |timeout, at| {
++                timeout.min(at.saturating_duration_since(now))
++            })
+     }
+ 
+     /// The toggle a press asked for. With `wait_for_release` it comes only
+diff --git a/compositor/system-controls/src/idle_policy/tests.rs b/compositor/system-controls/src/idle_policy/tests.rs
+index f1d2d09..ee95e97 100644
+--- a/compositor/system-controls/src/idle_policy/tests.rs
++++ b/compositor/system-controls/src/idle_policy/tests.rs
+@@ -1372,3 +1372,58 @@ fn suspend_without_dpms_beside_a_desk_waits_for_phone_panel_then_blanks_desk() {
+     assert!(suspend.suspend);
+     assert!(suspend.power_requests.is_empty());
+ }
++
++#[test]
++fn double_press_replaces_the_toggle() {
++    let start = Instant::now();
++    let soon = start + DOUBLE_PRESS / 2;
++    let mut button = PowerButton::default();
++    button.set_double_press(true);
++
++    // A lit screen: the first press waits, the second takes it.
++    button.note_key("pmic", true, true, start);
++    button.note_key("pmic", false, true, start);
++    assert!(button.awaits_second_press(soon));
++    assert_eq!(
++        button.limit_dispatch_timeout(soon, Duration::MAX),
++        DOUBLE_PRESS / 2
++    );
++    button.note_key("pmic", true, true, soon);
++    button.note_key("pmic", false, true, soon);
++    assert!(button.take_double_press());
++    assert!(!button.take_double_press());
++    assert!(!button.awaits_second_press(soon));
++    assert!(!button.take_toggle(true));
++
++    // A single press acts once the time is over.
++    let later = soon + DOUBLE_PRESS * 2;
++    button.note_key("pmic", true, true, later);
++    button.note_key("pmic", false, true, later);
++    assert!(!button.awaits_second_press(later + DOUBLE_PRESS));
++    assert!(button.take_toggle(true));
++    assert!(!button.take_double_press());
++
++    // A dark screen wakes at once and the second press still counts.
++    let dark = later + DOUBLE_PRESS * 4;
++    button.note_key("pmic", true, true, dark);
++    assert!(button.take_toggle(false));
++    button.note_key("pmic", false, true, dark);
++    button.note_key("pmic", true, true, dark + DOUBLE_PRESS / 2);
++    assert!(button.take_double_press());
++    assert!(!button.take_toggle(false));
++
++    // Three quick presses are a double press and a single one.
++    button.note_key("pmic", false, true, dark + DOUBLE_PRESS / 2);
++    button.note_key("pmic", true, true, dark + DOUBLE_PRESS / 2);
++    assert!(!button.take_double_press());
++}
++
++#[test]
++fn without_a_double_press_nothing_waits() {
++    let now = Instant::now();
++    let mut button = PowerButton::default();
++    button.note_key("pmic", true, true, now);
++    button.note_key("pmic", false, true, now);
++    assert!(!button.awaits_second_press(now));
++    assert!(button.take_toggle(true));
++}

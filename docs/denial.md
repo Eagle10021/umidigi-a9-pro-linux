@@ -13,7 +13,7 @@ Denial from its own Debian repository works on this phone without any change. Th
 
 The start animation's lettering says `A9 PRO` in the patch. For another name, copy `out/start_cover_letters.dart` from `boot/pack.sh` to `plugins/denial_desktop/lib/src/features/mobile/` before building.
 
-**Compositor.** `cargo build --locked --release --target aarch64-unknown-linux-gnu --bin deniald --bin denialctl` in `compositor/`, with the features of the Debian package. Needed for text fields in X11 programs, and for keeping the start animation on the screen while the shell loads; without it there is half a second of black.
+**Compositor.** `cargo build --locked --release --target aarch64-unknown-linux-gnu --bin deniald --bin denialctl` in `compositor/`, with the features of the Debian package. Needed for text fields in X11 programs, and for keeping the start animation on the screen while the shell loads; without it there is half a second of black. It also tells `side-button` when the power button is pressed twice.
 
 **Settings.** `cargo build --locked --release --target aarch64-unknown-linux-gnu -p settings` in `apps/settings/`. Put the result at `/usr/lib/denial-apps/settings.own`, keep the original as `settings.real`, and `denial/settings-wrapper` as `settings`. The wrapper also turns on the graphics driver Settings needs.
 

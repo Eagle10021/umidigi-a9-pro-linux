@@ -1,11 +1,12 @@
 #!/usr/bin/python3
-"""Runs an action when the extra side button is pressed, or the fingerprint sensor touched, once, twice, or held.
+"""Runs an action when the extra side button is pressed, or the fingerprint sensor touched, once, twice, or held,
+and when the power button is pressed twice.
 
 The actions are in ~/.config/side-button.conf and are read again at every press."""
-import fcntl, json, os, pathlib, pwd, select, shlex, struct, subprocess, sys, time
+import fcntl, json, os, pathlib, pwd, select, shlex, socket, struct, subprocess, sys, time
 USER = pwd.getpwuid(1000)
 CONF = pathlib.Path(USER.pw_dir) / ".config/side-button.conf"
-FINGER = "/run/finger"                                    # the fingerprint sensor's program writes 1 and 0 here
+FINGER = "/run/finger"                                    # the fingerprint sensor's program writes 1 and 0 here, Denial P for the power button
 WAYS = {"u": "up", "d": "down", "l": "left", "r": "right"}
 LEVELS = pathlib.Path("/var/lib/a9/flashlight.json")
 KEY, HOLD, AGAIN = 148, 0.5, 0.3                         # KEY_PROG1; seconds
@@ -30,6 +31,8 @@ finger up = nothing
 finger down = nothing
 finger left = nothing
 finger right = nothing
+# The power button. While this is set, a single press turns the screen off a third of a second later:
+power twice = nothing
 """
 CODES = {"super": 125, "ctrl": 29, "alt": 56, "shift": 42, "tab": 15, "esc": 1, "enter": 28, "space": 57, "print": 99,
          "up": 103, "down": 108, "left": 105, "right": 106, "volumeup": 115, "volumedown": 114,
@@ -89,6 +92,25 @@ def run(command):
     subprocess.Popen(command, shell=True, env=env, user=USER.pw_uid, group=USER.pw_gid, extra_groups=os.getgrouplist(USER.pw_name, USER.pw_gid), cwd=USER.pw_dir)
 
 
+def token():
+    """Denial's leave for an app to come to the front. Waits a moment for a lock screen that is just opening."""
+    for _ in range(8):
+        try:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.settimeout(1); s.connect(f"/run/user/{USER.pw_uid}/denial/control.sock")
+                s.sendall(b'{"version":1,"id":1,"method":"launch.token","params":null}\n')
+                answer = json.loads(s.makefile().readline())
+        except (OSError, ValueError): return None
+        if answer.get("ok"): return answer["result"]["token"]
+        if answer["error"]["code"] != "locked": return None
+        time.sleep(.1)
+
+
+def launch(app):
+    if leave := token(): os.environ["XDG_ACTIVATION_TOKEN"] = os.environ["DESKTOP_STARTUP_ID"] = leave
+    os.execvp("gio", ["gio", "launch", app])
+
+
 def music(what):
     """Passes it to the player that plays, or else to a paused one."""
     def ask(*words): return subprocess.run(["busctl", "--user", *words], capture_output=True, text=True, timeout=3).stdout
@@ -119,7 +141,7 @@ def act(kind, keys):
         run('mkdir -p ~/Pictures/Screenshots; grim ~/Pictures/Screenshots/"Screenshot $(date "+%Y-%m-%d %H-%M-%S").png"')
     elif word == "open":
         places = (f"{p}/applications/{rest}.desktop" for p in (f"{USER.pw_dir}/.local/share", "/usr/local/share", "/usr/share"))
-        if app := next((p for p in places if os.path.exists(p)), None): run(f"gio launch {shlex.quote(app)}")
+        if app := next((p for p in places if os.path.exists(p)), None): run(f"/usr/local/sbin/side-button --launch {shlex.quote(app)}")
     elif word == "run":
         run(rest)
 
@@ -156,7 +178,7 @@ class Presses:
 
 def main():
     fd, keys = button(), keyboard()
-    pathlib.Path(FINGER).unlink(missing_ok=True); os.mkfifo(FINGER, 0o600)
+    pathlib.Path(FINGER).unlink(missing_ok=True); os.mkfifo(FINGER, 0o600); os.chown(FINGER, USER.pw_uid, USER.pw_gid)
     finger = os.open(FINGER, os.O_RDWR | os.O_NONBLOCK)
     side, back = Presses(""), Presses("finger ", hold=.6, again=.4)
     while True:
@@ -168,7 +190,8 @@ def main():
                 if (kind, code) == (1, KEY) and value != 2: side.change(value == 1)
         if finger in ready:
             for byte in os.read(finger, 64).decode():
-                if byte in WAYS: back.swipe(WAYS[byte], keys)
+                if byte == "P": act("power twice", keys)
+                elif byte in WAYS: back.swipe(WAYS[byte], keys)
                 else: back.change(byte == "1")
         side.decide(keys); back.decide(keys)
 
@@ -177,5 +200,7 @@ if "--flashlight" in sys.argv:
     flashlight(sys.argv[-1] == "on")
 elif "--music" in sys.argv:
     music(sys.argv[-1])
+elif "--launch" in sys.argv:
+    launch(sys.argv[-1])
 else:
     main()

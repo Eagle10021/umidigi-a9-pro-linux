@@ -1,5 +1,5 @@
 diff --git a/apps/settings/src/catalog.rs b/apps/settings/src/catalog.rs
-index dc4aac5..a7ff26d 100644
+index dc4aac5..1b13ff5 100644
 --- a/apps/settings/src/catalog.rs
 +++ b/apps/settings/src/catalog.rs
 @@ -39,6 +39,14 @@ pub enum Content {
@@ -32,7 +32,7 @@ index dc4aac5..a7ff26d 100644
 +                id: "gestures",
 +                title: "Buttons and gestures",
 +                icon: Icon::Fingerprint,
-+                summary: "Fingerprint sensor, side button",
++                summary: "Fingerprint sensor, side and power button",
 +                content: Content::Gestures,
 +            },
              Page {
@@ -966,11 +966,11 @@ index 0000000..363d8de
 +}
 diff --git a/apps/settings/src/settings/phone_gestures.rs b/apps/settings/src/settings/phone_gestures.rs
 new file mode 100644
-index 0000000..467585f
+index 0000000..edb06a8
 --- /dev/null
 +++ b/apps/settings/src/settings/phone_gestures.rs
-@@ -0,0 +1,176 @@
-+//! The page of the fingerprint sensor and the side button: every gesture
+@@ -0,0 +1,178 @@
++//! The page of the fingerprint sensor, the side and the power button: every gesture
 +//! with what it does; tapping one opens the choices under it.
 +
 +use denial_look_gpui::{Icon, icon, solid};
@@ -988,6 +988,7 @@ index 0000000..467585f
 +    ("finger left", "Swipe left"),
 +    ("finger right", "Swipe right"),
 +];
++const POWER: [(&str, &str); 1] = [("power twice", "Press twice")];
 +const BUTTON: [(&str, &str); 3] = [
 +    ("once", "Press"),
 +    ("twice", "Press twice"),
@@ -1037,6 +1038,7 @@ index 0000000..467585f
 +        for (label, gestures) in [
 +            ("Fingerprint sensor", &FINGER[..]),
 +            ("Side button", &BUTTON[..]),
++            ("Power button", &POWER[..]),
 +        ] {
 +            let mut island = self.labelled(label);
 +            let count = gestures.len();
