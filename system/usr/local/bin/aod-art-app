@@ -56,6 +56,58 @@ if len(sys.argv) > 2 and sys.argv[1] == "--add":
     for f in sys.argv[2:]: add(s, f)
     apply(s); sys.exit()
 
+CACHE = pathlib.Path.home() / ".cache/aod-art"
+
+
+def small(path, name, make):
+    """A picture for the Settings app, made once; its name changes with its look, as Settings keeps what it has read."""
+    CACHE.mkdir(parents=True, exist_ok=True); to = CACHE / f"{name}.png"
+    if not to.exists() or to.stat().st_mtime < path.stat().st_mtime: t = to.with_suffix(".part"); make().save(t, "PNG", compress_level=1); t.replace(to)
+    return str(to)
+
+
+def tell(s):
+    """What Settings shows: the state with a preview for each picture."""
+    s = json.loads(json.dumps(s))
+    for e in s["pictures"]:
+        f = STORE / e["file"]
+        for old in CACHE.glob(f"{f.name.replace('.', '_')}-*.png") if CACHE.exists() else ():
+            if old.stem != f"{f.name.replace('.', '_')}-{e['style']}-{round(e['light'] * 100)}": old.unlink()
+        e["preview"] = small(f, f"{f.name.replace('.', '_')}-{e['style']}-{round(e['light'] * 100)}", lambda: drawn(f, e["style"], e["light"]).resize((480, 480))) if f.exists() else ""
+    print(json.dumps(s))
+
+
+def choices():
+    """The newest pictures in the usual folders, with small versions."""
+    from PIL import Image, ImageOps
+    found = [f for d in ("Pictures", "Downloads", "Pictures/Screenshots") for f in (pathlib.Path.home() / d).glob("*") if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
+    out = []
+    for f in sorted(found, key=lambda f: -f.stat().st_mtime)[:24]:
+        def make():
+            p = Image.open(f); p.draft("RGB", (400, 400)); return ImageOps.fit(ImageOps.exif_transpose(p).convert("RGB"), (160, 160))
+        try: out.append({"path": str(f), "name": f.stem, "small": small(f, f"choice-{abs(hash_of(f))}", make)})
+        except (OSError, ValueError): pass
+    print(json.dumps(out))
+
+
+def hash_of(f): return int.from_bytes(__import__("hashlib").sha1(f"{f}{f.stat().st_mtime_ns}".encode()).digest()[:6], "big")
+
+
+# For the Settings app: each prints the new state
+if sys.argv[1:2] == ["--state"]: tell(load()); sys.exit()
+if sys.argv[1:2] == ["--choices"]: choices(); sys.exit()
+if sys.argv[1:2] == ["--save"]:
+    new, s = json.load(sys.stdin), load(); known = {e["file"]: e for e in s["pictures"]}
+    s["minutes"] = max(1, int(new["minutes"]))
+    for e in new["pictures"]:
+        if k := known.get(e["file"]): k.update(on=bool(e["on"]), style="outline" if e["style"] == "outline" else "dimmed", light=min(1.6, max(.2, float(e["light"]))))
+    apply(s); tell(s); sys.exit()
+if sys.argv[1:2] == ["--add-one"] and len(sys.argv) == 3: s = load(); add(s, sys.argv[2]); apply(s); tell(s); sys.exit()
+if sys.argv[1:2] == ["--remove"] and len(sys.argv) == 3:
+    s = load(); gone = [e for e in s["pictures"] if e["file"] == sys.argv[2]]
+    for e in gone: s["pictures"].remove(e); (STORE / e["file"]).unlink(missing_ok=True)
+    apply(s); tell(s); sys.exit()
+
 from a9ui import *
 
 

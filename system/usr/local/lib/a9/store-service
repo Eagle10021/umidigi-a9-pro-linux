@@ -1,0 +1,256 @@
+#!/usr/bin/python3
+"""The service behind the Store app: finds, installs, updates and removes Flathub apps for the user.
+
+Speaks org.denialwm.Packages1 on the session bus, as Denial's own service does for pacman, so Denial's app shows it unchanged.
+Started by the bus, leaves after ten idle minutes. Apps go into the user's own Flatpak folder, so no password is needed."""
+import json, os, pathlib, sys, threading, time, traceback
+import xml.etree.ElementTree as ET
+import gi
+gi.require_version("Flatpak", "1.0")
+from gi.repository import Flatpak, Gio, GLib
+
+NAME, PATH, REMOTE = "org.denialwm.Packages1", "/org/denialwm/Packages1", "flathub"
+CACHE = pathlib.Path(os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache") / "store"
+CHANGE, FOUND, BOOT = "(sssst)", "sssss", "(ssssssbsssssba(sssbsa(sssst)))"
+PLAN, FRESH, IDLE = f"(a{CHANGE}tx)", 6 * 3600, 600
+XML = f"""<node><interface name="{NAME}">
+<method name="Refresh"/>
+<method name="Search"><arg type="s" direction="in"/><arg type="a({FOUND})" direction="out"/></method>
+<method name="Lookup"><arg type="as" direction="in"/><arg type="a({FOUND})" direction="out"/></method>
+<method name="Installed"><arg type="a({FOUND})" direction="out"/></method>
+<method name="Owner"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
+<method name="Details"><arg type="s" direction="in"/><arg type="(({FOUND})sasasttxsb)" direction="out"/></method>
+<method name="Plan"><arg type="s" direction="in"/><arg type="as" direction="in"/><arg type="{PLAN}" direction="out"/></method>
+<method name="Apply"><arg type="s" direction="in"/><arg type="as" direction="in"/><arg type="{PLAN}" direction="in"/></method>
+<method name="BootStatus"><arg type="{BOOT}" direction="out"/></method>
+<method name="BootCheck"><arg type="{BOOT}" direction="out"/></method>
+<property name="Busy" type="b" access="read"/>
+<signal name="Progress"><arg type="s"/><arg type="s"/><arg type="u"/><arg type="u"/><arg type="u"/></signal>
+<signal name="Message"><arg type="s"/></signal>
+<signal name="Finished"><arg type="b"/><arg type="s"/><arg type="as"/></signal>
+</interface></node>"""
+
+
+class Wrong(Exception):
+    """Something to tell the user in these words."""
+
+
+def spoken(name, about):
+    """An app's name; for the shared parts apps bring along, what they are."""
+    if name in about: return about[name][0] or name
+    if name.endswith(".Locale"): return "translations"
+    if ".Platform.GL" in name: return "graphics drivers"
+    if ".Platform.codecs" in name or "ffmpeg" in name or "openh264" in name: return "video and sound formats"
+    for start, maker in (("org.gnome.", "GNOME's"), ("org.kde.", "KDE's"), ("org.freedesktop.", "the")):
+        if name.startswith(start + "Platform"): return maker + " shared base"
+    return name
+
+
+def said(error):
+    if isinstance(error, GLib.Error):
+        if not Gio.NetworkMonitor.get_default().get_network_available(): return "No internet connection"
+        if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.HOST_NOT_FOUND) or "resolve" in error.message.lower(): return "No internet connection"
+        if error.matches(Flatpak.Error.quark(), Flatpak.Error.OUT_OF_SPACE): return "Not enough free space"
+        return error.message
+    return str(error) or type(error).__name__
+
+
+class Store:
+    """Flatpak work, one thread at a time for each Store, as the library wants it: one reads while another changes."""
+    def __init__(self):
+        self.lock, self.refs, self.about, self.read_at = threading.RLock(), None, {}, 0
+        self.inst = Flatpak.Installation.new_user(None)
+
+    def catalogue(self):
+        remote = self.inst.get_remote_by_name(REMOTE, None)
+        return pathlib.Path(remote.get_appstream_dir(None).get_path()) / "appstream.xml.gz"
+
+    def index(self):
+        """Version, licence, website and maker of each app, which Flatpak's list lacks. Read once for each new catalogue."""
+        file, kept = self.catalogue(), CACHE / "about.json"
+        if not file.exists(): return
+        stamp = file.stat().st_mtime_ns
+        if self.read_at == stamp: return
+        try: found = json.loads(kept.read_text())
+        except (OSError, ValueError): found = {}
+        if found.get("stamp") != stamp:
+            import gzip
+            apps = {}
+            with gzip.open(file) as f:
+                for _, c in ET.iterparse(f):
+                    if c.tag != "component": continue
+                    bundle = c.findtext("bundle") or ""
+                    if bundle.startswith("app/"):
+                        plain = lambda tag: next((e.text or "" for e in c.findall(tag) if not e.attrib), "").strip()
+                        release = c.find("releases/release")
+                        apps[bundle.split("/")[1]] = [plain("name"), plain("summary"), release.get("version", "") if release is not None else "", c.findtext("project_license") or "",
+                            next((u.text or "" for u in c.findall("url") if u.get("type") == "homepage"), ""), next((e.text or "" for e in c.findall("developer/name") if not e.attrib), ""),
+                            int(release.get("timestamp") or 0) if release is not None else 0]
+                    c.clear()
+            found = {"stamp": stamp, "apps": apps}
+            CACHE.mkdir(parents=True, exist_ok=True); new = kept.with_suffix(".new"); new.write_text(json.dumps(found)); new.replace(kept)
+        self.about, self.read_at = found["apps"], stamp
+
+    def remote(self):
+        if self.refs is None:
+            self.index()
+            try: listed = self.inst.list_remote_refs_sync(REMOTE, None)
+            except GLib.Error: listed = self.inst.list_remote_refs_sync_full(REMOTE, Flatpak.QueryFlags.ONLY_CACHED, None)   # offline: as last seen
+            refs = {}
+            for r in listed:
+                if r.get_kind() == Flatpak.RefKind.APP and r.get_arch() == Flatpak.get_default_arch() and (r.get_name() not in refs or r.get_branch() == "stable"): refs[r.get_name()] = r
+            self.refs = refs
+        return self.refs
+
+    def here(self): return {r.get_name(): r for r in self.inst.list_installed_refs_by_kind(Flatpak.RefKind.APP, None)}
+
+    def refresh(self):
+        stamp = CACHE / "checked"
+        if not self.catalogue().exists() or not stamp.exists() or time.time() - stamp.stat().st_mtime > FRESH:
+            self.inst.update_appstream_sync(REMOTE, None, None); CACHE.mkdir(parents=True, exist_ok=True); stamp.touch()
+        self.inst.drop_caches(None); self.refs = None; self.remote()
+
+    def found(self, name, here):
+        r, i, a = self.refs.get(name), here.get(name), self.about.get(name, [""] * 7)
+        return (name, (a[2] or r.get_branch()) if r else "", (i.get_appdata_version() or i.get_branch()) if i else "", REMOTE if r else "", a[1] or (i.get_appdata_summary() or "" if i else ""))
+
+    def search(self, words):
+        words = words.lower().split(); self.remote(); here = self.here()
+        if not words: return []
+        hits = [n for n in self.refs if all(w in f"{n} {self.about.get(n, [''])[0]} {self.about.get(n, ['', ''])[1]}".lower() for w in words)]
+        return [self.found(n, here) for n in sorted(hits, key=lambda n: (words[0] not in self.about.get(n, [""])[0].lower(), n.lower()))[:80]]
+
+    def lookup(self, names):
+        self.remote(); here = self.here()
+        return [self.found(n, here) for n in names if n in self.refs or n in here]
+
+    def installed(self):
+        try: refs = self.remote()
+        except GLib.Error: refs = {}                       # nothing known of the remote: what is here still shows
+        here = self.here(); out = []
+        for n, i in here.items():
+            if n in refs: out.append(self.found(n, here))
+            else: v = i.get_appdata_version() or i.get_branch(); out.append((n, v, v, "", i.get_appdata_summary() or ""))
+        return out
+
+    def owner(self, path):
+        name = pathlib.Path(path).name.removesuffix(".desktop")
+        return next((n for n in self.here() if name == n or name.startswith(n + ".")), "")
+
+    def details(self, name):
+        self.remote(); here = self.here(); r, i, a = self.refs.get(name), here.get(name), self.about.get(name, [""] * 6 + [0])
+        if not r and not i: raise Wrong(f"No app called {name}")
+        needs = []
+        if r and (meta := r.get_metadata()):
+            k = GLib.KeyFile()
+            try: k.load_from_bytes(meta, 0); needs = [k.get_string("Application", "runtime").split("/")[0]]
+            except GLib.Error: pass
+        return (self.found(name, here), a[4], [a[3].replace("LicenseRef-proprietary", "Proprietary").split("=")[0]] if a[3] else [], needs, 0 if i or not r else r.get_download_size(),
+                i.get_installed_size() if i else r.get_installed_size(), a[6], a[5], i is not None)
+
+    def transaction(self, kind, names):
+        t = Flatpak.Transaction.new_for_installation(self.inst, None); t.set_no_interaction(True); t.add_default_dependency_sources()
+        here = self.here()
+        if kind == "install":
+            for n in names:
+                r = self.remote().get(n)
+                if not r: raise Wrong(f"Flathub has no app called {n}")
+                if n not in here: t.add_install(REMOTE, r.format_ref(), None)
+        elif kind == "remove":
+            for n in names:
+                if n in here: t.add_uninstall(here[n].format_ref())
+        elif kind == "upgrade":
+            for r in self.inst.list_installed_refs_for_update(None): t.add_update(r.format_ref(), None, None)
+        else: raise Wrong(f"No such change: {kind}")
+        return t
+
+    def plan(self, kind, names):
+        t, out = self.transaction(kind, names), []
+        if t.is_empty(): return ([], 0, 0)
+        def ready(t):
+            here = {r.format_ref(): r for r in self.inst.list_installed_refs(None)}
+            for op in t.get_operations():
+                ref = Flatpak.Ref.parse(op.get_ref()); i, name = here.get(op.get_ref()), ref.get_name()
+                was = (i.get_appdata_version() or i.get_branch()) if i else ""
+                gone = op.get_operation_type() == Flatpak.TransactionOperationType.UNINSTALL
+                now = "" if gone else self.about.get(name, ["", "", ""])[2] or ref.get_branch()
+                size = i.get_installed_size() if i else 0
+                out.append(((name, op.get_remote() or REMOTE, was, now, 0 if gone else op.get_download_size()), -size if gone else op.get_installed_size() - size))
+            return False                                       # only to see what it would do
+        t.connect("ready", ready)
+        try: t.run(None)
+        except GLib.Error as e:
+            if not e.matches(Flatpak.Error.quark(), Flatpak.Error.ABORTED): raise
+        return ([c for c, _ in out], sum(c[4] for c, _ in out), sum(s for _, s in out))
+
+    def apply(self, kind, names, progress, message):
+        self.index(); t, changed, state = self.transaction(kind, names), [], {"n": 0, "all": 1}
+        def ready(t): state["all"] = len(t.get_operations()); return True
+        def new(t, op, p):
+            state["n"] += 1; n, name = state["n"], Flatpak.Ref.parse(op.get_ref()).get_name()
+            stage = "remove" if op.get_operation_type() == Flatpak.TransactionOperationType.UNINSTALL else "download"
+            title = spoken(name, self.about)
+            p.set_update_frequency(200); progress(stage, title, 0, n, state["all"])
+            p.connect("changed", lambda p: progress("install" if stage == "download" and p.get_progress() >= 98 else stage, title, p.get_progress(), n, state["all"]))
+        def done(t, op, commit, result): changed.append(Flatpak.Ref.parse(op.get_ref()).get_name())
+        def failed(t, op, error, details):
+            optional = bool(details & Flatpak.TransactionErrorDetails.NON_FATAL); message(f"{op.get_ref()}: {error.message}"); return optional
+        t.connect("ready", ready); t.connect("new-operation", new); t.connect("operation-done", done); t.connect("operation-error", failed)
+        if not t.is_empty(): t.run(None)
+        self.inst.drop_caches(None)
+        return changed
+
+
+class Service:
+    def __init__(self):
+        self.store, self.hands, self.busy, self.last, self.bus = Store(), Store(), False, time.monotonic(), None
+        self.loop = GLib.MainLoop()
+
+    def tell(self, signal, kind, *values): GLib.idle_add(lambda: self.bus.emit_signal(None, PATH, NAME, signal, GLib.Variant(kind, values)) and False)
+
+    def set_busy(self, on):
+        self.busy = on
+        GLib.idle_add(lambda: self.bus.emit_signal(None, PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged", GLib.Variant("(sa{sv}as)", (NAME, {"Busy": GLib.Variant("b", on)}, []))) and False)
+
+    def call(self, bus, sender, path, interface, method, args, invocation):
+        self.last = time.monotonic(); args = args.unpack()
+        def answer(kind, value): GLib.idle_add(lambda: invocation.return_value(GLib.Variant(f"({kind})", (value,)) if kind else None) and False)
+        def refuse(error):
+            if not isinstance(error, (Wrong, GLib.Error)): traceback.print_exception(error)
+            GLib.idle_add(lambda: invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed", said(error)) and False)
+        if method in ("BootStatus", "BootCheck"): return answer(BOOT, ("",) * 6 + (False,) + ("",) * 5 + (False, []))
+        if method == "Apply":
+            if self.busy: return refuse(Wrong("Another change is running"))
+            self.set_busy(True); threading.Thread(target=self.change, args=(args[0], args[1])).start(); return answer("", None)
+        kinds = dict(Refresh="", Search=f"a({FOUND})", Lookup=f"a({FOUND})", Installed=f"a({FOUND})", Owner="s", Details=f"(({FOUND})sasasttxsb)", Plan=PLAN)
+        def work():
+            try:
+                with self.store.lock: value = getattr(self.store, method.lower())(*args)
+                answer(kinds[method], value)
+            except Exception as error: refuse(error)
+        threading.Thread(target=work, daemon=True).start()
+
+    def change(self, kind, names):
+        ok, text, changed = True, "", []
+        try:
+            with self.hands.lock: changed = self.hands.apply(kind, names, lambda *p: self.tell("Progress", "(ssuuu)", *p), lambda m: self.tell("Message", "(s)", m))
+            self.tell("Progress", "(ssuuu)", "done", "", 100, 0, 0)
+        except Exception as error:
+            if not isinstance(error, (Wrong, GLib.Error)): traceback.print_exception(error)
+            ok, text = False, said(error)
+        with self.store.lock: self.store.inst.drop_caches(None)
+        self.last = time.monotonic(); self.set_busy(False); self.tell("Finished", "(bsas)", ok, text, changed)
+
+    def idle(self):
+        if not self.busy and time.monotonic() - self.last > IDLE: self.loop.quit()
+        return True
+
+    def run(self):
+        def ready(bus, _):
+            self.bus = bus
+            bus.register_object(PATH, Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], self.call, lambda *_: GLib.Variant("b", self.busy), None)
+        Gio.bus_own_name(Gio.BusType.SESSION, NAME, Gio.BusNameOwnerFlags.DO_NOT_QUEUE, ready, None, lambda *_: self.loop.quit())
+        GLib.timeout_add_seconds(30, self.idle); self.loop.run()
+
+
+if __name__ == "__main__": Service().run()

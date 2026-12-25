@@ -1,10 +1,12 @@
 #!/usr/bin/python3
-"""Runs an action when the extra side button is pressed once, twice, or held.
+"""Runs an action when the extra side button is pressed, or the fingerprint sensor touched, once, twice, or held.
 
 The actions are in ~/.config/side-button.conf and are read again at every press."""
-import fcntl, json, os, pathlib, pwd, select, struct, subprocess, sys, time
+import fcntl, json, os, pathlib, pwd, select, shlex, struct, subprocess, sys, time
 USER = pwd.getpwuid(1000)
 CONF = pathlib.Path(USER.pw_dir) / ".config/side-button.conf"
+FINGER = "/run/finger"                                    # the fingerprint sensor's program writes 1 and 0 here
+WAYS = {"u": "up", "d": "down", "l": "left", "r": "right"}
 LEVELS = pathlib.Path("/var/lib/a9/flashlight.json")
 KEY, HOLD, AGAIN = 148, 0.5, 0.3                         # KEY_PROG1; seconds
 EVENT = struct.Struct("llHHi")
@@ -12,11 +14,22 @@ DEFAULT = """# What the side button does. Possible actions:
 #   flashlight            switches the flashlight on or off
 #   thermometer           takes a temperature
 #   keys Super+A          presses keys (Super+A opens the app switcher)
+#   music next            next song; also: previous, play-pause
+#   screenshot            takes a picture of the screen
+#   open firefox-esr      opens an app
 #   run some command      runs a command
 #   nothing
 once = flashlight
 twice = thermometer
 hold = keys Super+A
+# The same for the fingerprint sensor on the back:
+finger once = nothing
+finger twice = nothing
+finger hold = nothing
+finger up = nothing
+finger down = nothing
+finger left = nothing
+finger right = nothing
 """
 CODES = {"super": 125, "ctrl": 29, "alt": 56, "shift": 42, "tab": 15, "esc": 1, "enter": 28, "space": 57, "print": 99,
          "up": 103, "down": 108, "left": 105, "right": 106, "volumeup": 115, "volumedown": 114,
@@ -60,10 +73,29 @@ def flashlight(want=None):
         (lamp / "brightness").write_text("0" if on else str(min(level, most)))
 
 
+def session():
+    """What Denial hands to the apps it starts itself, such as the settings for this phone's graphics."""
+    for name in pathlib.Path("/proc").glob("[0-9]*/comm"):
+        try:
+            if name.read_text().strip() == "deniald":
+                return dict(e.split("=", 1) for e in (name.parent / "environ").read_text(errors="replace").split("\0") if "=" in e)
+        except OSError: pass
+    return {}
+
+
 def run(command):
-    env = {"HOME": USER.pw_dir, "USER": USER.pw_name, "PATH": "/usr/local/bin:/usr/bin:/bin", "XDG_RUNTIME_DIR": f"/run/user/{USER.pw_uid}",
+    env = session() | {"HOME": USER.pw_dir, "USER": USER.pw_name, "PATH": "/usr/local/bin:/usr/bin:/bin", "XDG_RUNTIME_DIR": f"/run/user/{USER.pw_uid}",
            "WAYLAND_DISPLAY": next((p.name for p in pathlib.Path(f"/run/user/{USER.pw_uid}").glob("wayland-*") if not p.name.endswith(".lock")), "wayland-1")}
     subprocess.Popen(command, shell=True, env=env, user=USER.pw_uid, group=USER.pw_gid, extra_groups=os.getgrouplist(USER.pw_name, USER.pw_gid), cwd=USER.pw_dir)
+
+
+def music(what):
+    """Passes it to the player that plays, or else to a paused one."""
+    def ask(*words): return subprocess.run(["busctl", "--user", *words], capture_output=True, text=True, timeout=3).stdout
+    names = [n for line in ask("list", "--acquired", "--no-legend").splitlines() if (n := line.split()[0]).startswith("org.mpris.MediaPlayer2.")]
+    states = {n: ask("get-property", n, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus") for n in names}
+    best = sorted(names, key=lambda n: 0 if "Playing" in states[n] else 1 if "Paused" in states[n] else 2)
+    if best: ask("call", best[0], "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", {"next": "Next", "previous": "Previous"}.get(what, "PlayPause"))
 
 
 def act(kind, keys):
@@ -81,6 +113,13 @@ def act(kind, keys):
         run("/usr/local/bin/thermometer")
     elif word == "keys":
         press(keys, rest)
+    elif word == "music":
+        run(f"/usr/local/sbin/side-button --music {shlex.quote(rest)}")
+    elif word == "screenshot":
+        run('mkdir -p ~/Pictures/Screenshots; grim ~/Pictures/Screenshots/"Screenshot $(date "+%Y-%m-%d %H-%M-%S").png"')
+    elif word == "open":
+        places = (f"{p}/applications/{rest}.desktop" for p in (f"{USER.pw_dir}/.local/share", "/usr/local/share", "/usr/share"))
+        if app := next((p for p in places if os.path.exists(p)), None): run(f"gio launch {shlex.quote(app)}")
     elif word == "run":
         run(rest)
 
@@ -92,28 +131,51 @@ def button():
     raise SystemExit("side button not found")
 
 
+class Presses:
+    """Tells once, twice and hold apart for one button."""
+    def __init__(self, name, hold=HOLD, again=AGAIN): self.name, self.hold, self.again, self.at, self.down, self.count = name, hold, again, None, False, 0
+    def change(self, down):
+        self.down = down
+        if down:
+            self.count += 1
+            self.at = time.monotonic() + self.hold
+        elif self.at is not None:
+            self.at = time.monotonic() + (0 if self.count > 1 else self.again)
+    def swipe(self, way, keys):
+        """A swipe takes the place of the tap it began as. Right after a tap it is the sloppy second half of a double tap."""
+        if self.count == 1 and self.at is not None:
+            self.at, self.count, self.down = None, 0, False
+            act(self.name + way, keys)
+        else: self.change(False)
+    def decide(self, keys):
+        if self.at is None or time.monotonic() < self.at: return
+        kind = "hold" if self.down else "twice" if self.count > 1 else "once"
+        self.at, self.count = None, 0
+        act(self.name + kind, keys)
+
+
 def main():
     fd, keys = button(), keyboard()
-    act_later, down, presses = None, False, 0            # time at which a press is decided
+    pathlib.Path(FINGER).unlink(missing_ok=True); os.mkfifo(FINGER, 0o600)
+    finger = os.open(FINGER, os.O_RDWR | os.O_NONBLOCK)
+    side, back = Presses(""), Presses("finger ", hold=.6, again=.4)
     while True:
-        wait = None if act_later is None else max(0, act_later - time.monotonic())
-        if not select.select([fd], [], [], wait)[0]:
-            act("hold" if down else "twice" if presses > 1 else "once", keys)
-            act_later, presses = None, 0
-            continue
-        for at in range(0, len(data := os.read(fd, EVENT.size * 32)), EVENT.size):
-            _, _, kind, code, value = EVENT.unpack_from(data, at)
-            if (kind, code) != (1, KEY) or value == 2:
-                continue
-            down = value == 1
-            if down:
-                presses += 1
-                act_later = time.monotonic() + HOLD
-            elif act_later is not None:
-                act_later = time.monotonic() + (0 if presses > 1 else AGAIN)
+        times = [b.at for b in (side, back) if b.at is not None]
+        ready = select.select([fd, finger], [], [], max(0, min(times) - time.monotonic()) if times else None)[0]
+        if fd in ready:
+            for at in range(0, len(data := os.read(fd, EVENT.size * 32)), EVENT.size):
+                _, _, kind, code, value = EVENT.unpack_from(data, at)
+                if (kind, code) == (1, KEY) and value != 2: side.change(value == 1)
+        if finger in ready:
+            for byte in os.read(finger, 64).decode():
+                if byte in WAYS: back.swipe(WAYS[byte], keys)
+                else: back.change(byte == "1")
+        side.decide(keys); back.decide(keys)
 
 
 if "--flashlight" in sys.argv:
     flashlight(sys.argv[-1] == "on")
+elif "--music" in sys.argv:
+    music(sys.argv[-1])
 else:
     main()

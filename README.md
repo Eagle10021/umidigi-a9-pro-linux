@@ -1,69 +1,92 @@
-# Linux on the UMIDIGI A9 Pro
+<img src="docs/look/header.svg" width="100%" alt="Linux on the UMIDIGI A9 Pro">
 
-Mainline Linux 7.3 and Debian 13 on a 2020 budget phone, with [Denial](https://github.com/denialwm/denial) as its phone interface. No Android underneath, no container: the phone starts straight into Linux from its own storage, or from an SD card with Android left as it was.
+<img src="screenshots/start.webp" align="right" width="270" alt="The phone starting: a triangle of map lines appears, then opens onto the home screen">
 
-<p align="center">
-<img src="screenshots/start.webp" width="200" alt="The start animation, filmed on the phone">
-<img src="screenshots/lock.webp" width="200" alt="Lock screen">
-<img src="screenshots/home.webp" width="200" alt="Home screen">
-<img src="screenshots/quick-settings.webp" width="200" alt="Quick settings">
-</p>
+An ordinary Linux computer that happens to be a phone. It runs mainline Linux 7.3 and Debian 13, with [Denial](https://github.com/denialwm/denial) as its interface. There is no Android underneath and no container: press the power button, and Linux starts from the phone's own storage.
+
+You can try it from an SD card first and keep Android as it is.
+
+**On the right** is the real phone starting, filmed with another one. The animation begins about a second into the kernel, and its triangle becomes a window onto your home screen.
+
+**[Install](docs/install.md)** &nbsp;/&nbsp; **[Hardware](docs/hardware.md)** &nbsp;/&nbsp; **[Denial](docs/denial.md)** &nbsp;/&nbsp; **[Your phone's name](docs/name.md)**
 
 > [!WARNING]
-> **This has run on exactly one phone.** The A9 Pro was sold with different boards, screens and memory sizes. Yours has to say `g2029upt_v1_gi_ym_a9pro64_r`; the tools stop if it does not. You need an unlocked bootloader, a rooted Android, and a full backup first. A wrong write can leave a phone that no longer starts. Nobody but you is responsible for that.
+> **This has run on exactly one phone.** The A9 Pro was sold with different boards, screens and memory sizes. Yours has to say `g2029upt_v1_gi_ym_a9pro64_r`; the tools stop if it does not.
+>
+> You need an unlocked bootloader, a rooted Android, and a full backup first. A wrong write can leave a phone that no longer starts, and nobody but you is responsible for that.
+
+<br clear="right">
+
+## A look around
+
+<p align="center">
+<img src="screenshots/lock.webp" width="24%" alt="Lock screen">
+<img src="screenshots/home.webp" width="24%" alt="Home screen">
+<img src="screenshots/apps.webp" width="24%" alt="App drawer">
+<img src="screenshots/quick-settings.webp" width="24%" alt="Quick settings">
+</p>
+<p align="center">
+<img src="screenshots/store.webp" width="24%" alt="Store">
+<img src="screenshots/keyboard.webp" width="24%" alt="Keyboard">
+<img src="screenshots/clock-editor.webp" width="24%" alt="Arranging the lock screen clock">
+<img src="screenshots/settings-usb.webp" width="24%" alt="USB page in Settings">
+</p>
+
+- **A store that fits.** It shows apps from Flathub that say they work on a phone. Search finds the rest.
+- **A lock screen of your own.** Move the clock, change its size, font and colour, and add pictures to the always-on display.
+- **A keyboard for a phone,** with symbols, a clipboard, word suggestions, and keys for the terminal.
+- **The sensor on the back as a touch pad.** Swipe for the next song, tap twice to pause, or choose something else.
+- **A say in what the cable does:** share files, share the internet, or only charge.
 
 ## What works
 
 | Part | State |
-|---|---|
-| Screen, touch, graphics | Yes, drawn by the Mali-G72 (Panfrost) at the panel's own 55.55 Hz |
-| Processor | All 8 cores with speed control and a heat guard |
-| Wi-Fi 2.4 and 5 GHz, Bluetooth | Yes, with the phone's own firmware |
-| Speaker, earpiece, main microphone, vibration | Yes. Second microphone faint, headset untested |
-| Light, motion, compass, thermometer on the back | Yes. The gyroscope is calculated, as in Android: there is no such chip |
-| Buttons, flashlight with brightness | Yes. The side button can be assigned |
-| Battery level, charging, 60 or 80 % limit | Yes. Fast charging is built but untested |
-| Always-on display, double tap to wake | Yes |
-| USB: files, internet sharing, root over the cable | Yes, with a menu for what the cable does |
-| Deep sleep | **Leave it off for now.** A storage failure is fixed, but the fix has only been tested on the cable |
-| Cameras, fingerprint reader, FM radio, GPS | Not yet |
-| Calls, SMS, mobile data | No |
+|:--|:--|
+| **Screen and graphics** | Drawn by the Mali-G72 at the panel's own 55.55 Hz |
+| **Processor** | All 8 cores, with speed control and a heat guard |
+| **Wi-Fi and Bluetooth** | 2.4 and 5 GHz. On the tested phone 2.4 GHz is steadier |
+| **Sound** | Speaker, earpiece, main microphone and vibration. The second microphone is faint, a headset is untested |
+| **Sensors** | Light, motion, compass, and the thermometer on the back. The gyroscope is calculated, as it was in Android |
+| **Buttons and light** | The side button does what you choose. Flashlight with brightness |
+| **Fingerprint sensor** | Taps, holds and swipes. It cannot unlock the phone |
+| **Battery** | Level, charging, and a limit at 60 or 80 %. Fast charging is built but untested |
+| **Always-on display** | With your pictures, and a double tap to wake |
+| **USB** | Files, internet sharing, and root over the cable |
 
-Without deep sleep the phone draws about 270 mA with the screen off, which empties the battery in well under a day. More in [docs/hardware.md](docs/hardware.md).
+**Not finished**
 
-## What is in here
+- **Deep sleep** works, but has only been tested for up to 16 minutes at a time, so it is off until you switch it on in Settings. Without it the phone draws about 270 mA with the screen dark, which empties the battery in well under a day.
+- **Cameras, FM radio and GPS** do not work yet.
+- **Calls, SMS and mobile data** do not work, and nobody is working on them.
 
-- **The port:** kernel changes, the hardware description, drivers for sound, battery, idle and sleep, and the Wi-Fi and Bluetooth driver moved to Linux 7.3
-- **The phone's own services:** USB menu, side button, double tap, thermometer, flashlight, charge limit
-- **Changes to Denial** as patches: a keyboard with symbols, clipboard and word suggestions, lock screen clocks you can arrange, battery and USB pages in Settings
-- **Always-on display pictures** and a test app that checks every part of the phone
-- **A start animation** that shows any name you like
-
-<p align="center">
-<img src="screenshots/apps.webp" width="200" alt="App drawer">
-<img src="screenshots/clock-editor.webp" width="200" alt="Arranging the lock screen clock">
-<img src="screenshots/settings-usb.webp" width="200" alt="USB page in Settings">
-<img src="screenshots/always-on.webp" width="200" alt="Always-on display, photographed">
-</p>
+The [hardware notes](docs/hardware.md) list every chip, its driver, the known problems, and what cost the most time to find out.
 
 ## Getting started
 
-1. Read [docs/install.md](docs/install.md) to the end before touching the phone.
-2. Try it from an **SD card** first. That changes only the recovery partition, and Android keeps working.
-3. Move it to the phone's own storage later, if you like it. That erases Android.
+1. **Read [the instructions](docs/install.md) to the end** before touching the phone.
+2. **Try it from an SD card.** That changes only the recovery partition, and Android keeps working.
+3. **Move it to the phone's own storage** later, if you like it. That erases Android.
 
-The ready-made kernel is on the [releases page](../../releases); everything else is built on your computer, because it needs firmware and calibration from your own phone.
+The ready-made kernel is on the [releases page](../../releases). Everything else is built on your computer, because it needs firmware and calibration from your own phone.
 
-## Naming your phone
+## What is where
 
-The phone in the development of this is called Estella. That is just the name its owner gave it, and nothing here depends on it. [docs/name.md](docs/name.md) shows the places where you choose yours.
+| Folder | What is in it |
+|:--|:--|
+| [`kernel/`](kernel) | Changes to Linux, the description of the hardware, and drivers for sound, battery, idle and sleep |
+| [`boot/`](boot) | The first program that runs, the start animation, and the tools that make the images |
+| [`system/`](system) | The phone's own services and settings: USB, side button, fingerprint sensor, thermometer, store |
+| [`denial/`](denial) | Changes to Denial, its Settings and its app store, as patches |
+| [`apps/`](apps) | The always-on display pictures, and the icons |
+| [`rootfs/`](rootfs) | Builds the Debian system and moves it onto the phone |
+| [`tools/`](tools) | Backup, writing the recovery, and reaching the phone |
 
 ## Credits and licence
 
-This stands on other people's work, above all [Denial](https://github.com/denialwm/denial) and [cosmo-linux618](https://github.com/atzandrew/cosmo-linux618). The full list is in [docs/credits.md](docs/credits.md).
+This stands on other people's work, above all [Denial](https://github.com/denialwm/denial) and [cosmo-linux618](https://github.com/atzandrew/cosmo-linux618). The [full list](docs/credits.md) names everyone.
 
-Kernel parts and the files in this repository are GPL-2.0, unless a file says otherwise; the patches in `denial/` are GPL-3.0-or-later, like the programs they change.
+Kernel parts and the files here are GPL-2.0, unless a file says otherwise. The patches in `denial/` are GPL-3.0-or-later, like the programs they change.
 
-Made with an LLM, tested by hand on the real phone. No picture or graphic in here is generated: the wallpaper is Claude Monet's *Spring Flowers* (1864).
+Made with an LLM and tested by hand on the real phone. No picture here comes from an LLM: the header and icons are drawn by the scripts in this repository, and the wallpaper is Claude Monet's *Spring Flowers* (1864). The phone in the film is called Estella, a name its owner gave it.
 
 Not connected with UMIDIGI, MediaTek, Denial or any other company or project named here.

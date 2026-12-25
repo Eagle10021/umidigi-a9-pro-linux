@@ -15,6 +15,7 @@
 **Look**
 - Wallpaper in the screenshots: Claude Monet, *Spring Flowers*, 1864. [The Cleveland Museum of Art](https://clevelandart.org/art/1953.155), Gift of the Hanna Fund, 1953.155. CC0.
 - The start animation is drawn from scratch in C and inspired by the interface of *Arknights: Endfield* by Hypergryph / Gryphline. It contains none of the game's files, and there is no connection with them.
+- The header of the README is drawn by `docs/look/header.py` with the shapes of that animation.
 - Icons: [Material Symbols](https://github.com/google/material-design-icons) by Google, Apache-2.0. Lettering: [Outfit](https://github.com/Outfitio/Outfit-Fonts), OFL-1.1.
 - The keyboard's arrangement follows Google's Gboard, without any of its code or files.
 

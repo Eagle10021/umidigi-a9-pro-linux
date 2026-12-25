@@ -4,6 +4,9 @@ After=multi-user.target
 
 [Service]
 Type=simple
+# Wi-Fi, Bluetooth, USB and the display are still being set up at first; once the phone froze at that moment
+ExecStartPre=/bin/sleep 45
+TimeoutStartSec=90
 ExecStart=/usr/local/sbin/deep-idle
 
 [Install]

@@ -83,8 +83,19 @@ def show():
     say("the computer did not accept the folders; back to the cable network alone"); hide(); return False
 
 
+def name():
+    """What a computer calls the phone: the maker line of /etc/phone-name (first line), then its own name. Without the file computers show the bare number.
+    0xf055 is the number hobby projects use; no company owns it, so computers show this text instead of a company."""
+    try: maker = pathlib.Path("/etc/phone-name").read_text().split("\n")[0].strip()[:40]
+    except OSError: maker = ""
+    want = {"idVendor": "0xf055", "idProduct": "0x0a90", "strings/0x409/manufacturer": maker}
+    if all((GADGET / f).read_text().strip() == t for f, t in want.items()): return
+    for file, text in want.items(): (GADGET / file).write_text(text + "\n")
+    if bound(): bind(False); time.sleep(.3); bind(True)
+
+
 signal.signal(signal.SIGTERM, lambda *_: (hide(), sys.exit(0)))
-hide(); tries = 0
+name(); hide(); tries = 0
 while True:
     want = wanted()
     if want == "off":

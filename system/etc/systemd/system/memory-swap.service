@@ -1,0 +1,10 @@
+[Unit]
+Description=Compressed memory as swap
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/memory-swap
+
+[Install]
+WantedBy=multi-user.target

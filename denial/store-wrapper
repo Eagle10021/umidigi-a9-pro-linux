@@ -1,0 +1,4 @@
+#!/bin/sh
+# Denial's Packages app over Flathub. Its service (store-service) is on the session bus; the driver has to be asked for, as in "settings"
+export DENIAL_PACKAGES_BUS=session VK_DRIVER_FILES=/usr/share/vulkan/icd.d/panfrost_icd.json PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1
+exec /usr/lib/denial-apps/store.bin "$@"

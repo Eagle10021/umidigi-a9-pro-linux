@@ -1,17 +1,23 @@
 diff --git a/apps/settings/src/catalog.rs b/apps/settings/src/catalog.rs
-index dc4aac5..e48d842 100644
+index dc4aac5..a7ff26d 100644
 --- a/apps/settings/src/catalog.rs
 +++ b/apps/settings/src/catalog.rs
-@@ -39,6 +39,8 @@ pub enum Content {
+@@ -39,6 +39,14 @@ pub enum Content {
      Bluetooth,
      /// The battery, through UPower.
      Battery,
 +    /// The phone's cable, through phone-usb. Listed only where that is.
 +    Usb,
++    /// The fingerprint sensor and the side button. Listed only where their
++    /// program is.
++    Gestures,
++    /// The lock screen's clock and the always-on display's pictures. Listed
++    /// only where the program that shows them is.
++    Ambient,
      /// The device's own lights, through Denial. Listed only where there
      /// are some.
      Lights,
-@@ -728,6 +730,13 @@ pub static GROUPS: &[Group] = &[
+@@ -728,6 +736,20 @@ pub static GROUPS: &[Group] = &[
                  summary: "Level, health",
                  content: Content::Battery,
              },
@@ -22,38 +28,371 @@ index dc4aac5..e48d842 100644
 +                summary: "Menu, sharing, remembered devices",
 +                content: Content::Usb,
 +            },
++            Page {
++                id: "gestures",
++                title: "Buttons and gestures",
++                icon: Icon::Fingerprint,
++                summary: "Fingerprint sensor, side button",
++                content: Content::Gestures,
++            },
              Page {
                  id: "lights",
                  title: "Lights",
-@@ -1498,6 +1507,7 @@ pub fn shown(page: &Page) -> bool {
+@@ -1076,6 +1098,13 @@ pub static GROUPS: &[Group] = &[
+                     lead(&[item("style.resetAppearance", "Reset appearance", Kind::Action("")).from(Source::Own)]),
+                 ]),
+             },
++            Page {
++                id: "ambient",
++                title: "Clock and always-on display",
++                icon: Icon::Recent,
++                summary: "Lock screen clock, pictures",
++                content: Content::Ambient,
++            },
+             Page {
+                 id: "security",
+                 title: "Lock screen and security",
+@@ -1498,6 +1527,9 @@ pub fn shown(page: &Page) -> bool {
          Content::Monitor(_) => MONITOR.load(Ordering::Relaxed),
          Content::Plugins => crate::plugins::available(),
          Content::Lights => LIGHTS.load(Ordering::Relaxed),
 +        Content::Usb => crate::phone_usb::present(),
++        Content::Gestures => crate::phone_gestures::present(),
++        Content::Ambient => crate::phone_ambient::present(),
          Content::Developer => DEVELOPER.load(Ordering::Relaxed),
          _ => true,
      }
-@@ -1655,6 +1665,7 @@ pub fn items() -> impl Iterator<Item = (&'static Page, &'static Section, &'stati
+@@ -1655,6 +1687,9 @@ pub fn items() -> impl Iterator<Item = (&'static Page, &'static Section, &'stati
              | Content::Location
              | Content::Bluetooth
              | Content::Battery
 +            | Content::Usb
++            | Content::Gestures
++            | Content::Ambient
              | Content::Lights
              | Content::Color
              | Content::Input
 diff --git a/apps/settings/src/main.rs b/apps/settings/src/main.rs
-index 48813ce..985a739 100644
+index 48813ce..6646e29 100644
 --- a/apps/settings/src/main.rs
 +++ b/apps/settings/src/main.rs
-@@ -22,6 +22,8 @@ mod location;
+@@ -22,6 +22,10 @@ mod location;
  mod lock;
  mod mobile;
  mod name;
 +mod phone_power;
++mod phone_ambient;
++mod phone_gestures;
 +mod phone_usb;
  mod plugins;
  mod presence;
  mod props;
+diff --git a/apps/settings/src/phone_ambient.rs b/apps/settings/src/phone_ambient.rs
+new file mode 100644
+index 0000000..055059a
+--- /dev/null
++++ b/apps/settings/src/phone_ambient.rs
+@@ -0,0 +1,118 @@
++//! The pictures of the always-on display. The program `aod-art-app` keeps,
++//! draws and shows them; it is missing elsewhere, and then the page is not
++//! listed.
++
++use std::io::Write;
++use std::path::{Path, PathBuf};
++use std::process::{Command, Stdio};
++
++use serde::{Deserialize, Serialize};
++
++const HELPER: &str = "/usr/local/bin/aod-art-app";
++/// The darkest and the brightest a picture is drawn.
++pub const LIGHT: (f32, f32) = (0.2, 1.6);
++
++#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
++pub struct Picture {
++    pub file: String,
++    pub on: bool,
++    /// "dimmed" or "outline".
++    pub style: String,
++    pub light: f32,
++    /// The picture as the dark screen shows it.
++    #[serde(default, skip_serializing)]
++    pub preview: PathBuf,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
++pub struct Ambient {
++    /// Minutes until the next picture.
++    pub minutes: u32,
++    pub pictures: Vec<Picture>,
++}
++
++/// A picture in the user's folders.
++#[derive(Clone, Debug, PartialEq, Deserialize)]
++pub struct Choice {
++    pub path: String,
++    pub name: String,
++    pub small: PathBuf,
++}
++
++pub fn present() -> bool {
++    Path::new(HELPER).exists()
++}
++
++fn ask<T: serde::de::DeserializeOwned>(args: &[&str], input: Option<&str>) -> Option<T> {
++    let mut child = Command::new(HELPER)
++        .args(args)
++        .stdin(if input.is_some() {
++            Stdio::piped()
++        } else {
++            Stdio::null()
++        })
++        .stdout(Stdio::piped())
++        .spawn()
++        .ok()?;
++    if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
++        pipe.write_all(text.as_bytes()).ok()?;
++    }
++    let output = child.wait_with_output().ok()?;
++    if !output.status.success() {
++        return None;
++    }
++    serde_json::from_slice(&output.stdout).ok()
++}
++
++pub fn read() -> Option<Ambient> {
++    ask(&["--state"], None)
++}
++
++pub fn choices() -> Option<Vec<Choice>> {
++    ask(&["--choices"], None)
++}
++
++pub fn save(state: &Ambient) -> Option<Ambient> {
++    ask(&["--save"], Some(&serde_json::to_string(state).ok()?))
++}
++
++pub fn add(path: &str) -> Option<Ambient> {
++    ask(&["--add-one", path], None)
++}
++
++pub fn remove(file: &str) -> Option<Ambient> {
++    ask(&["--remove", file], None)
++}
++
++/// A picture's brightness as a slider's level, and back in steps of 5 %.
++pub fn level(light: f32) -> f32 {
++    ((light - LIGHT.0) / (LIGHT.1 - LIGHT.0)).clamp(0.0, 1.0)
++}
++
++pub fn light(level: f32) -> f32 {
++    let light = LIGHT.0 + level.clamp(0.0, 1.0) * (LIGHT.1 - LIGHT.0);
++    (light * 20.0).round() / 20.0
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn reads_what_the_helper_writes() {
++        let text = r#"{"minutes": 5, "pictures": [{"file": "picture-1.png", "on": true,
++            "style": "dimmed", "light": 1.0, "preview": "/x/picture-1-dimmed-100.png"}]}"#;
++        let state: Ambient = serde_json::from_str(text).unwrap();
++        assert_eq!(state.minutes, 5);
++        assert!(state.pictures[0].on);
++        assert!(!serde_json::to_string(&state).unwrap().contains("preview"));
++    }
++
++    #[test]
++    fn brightness_goes_both_ways() {
++        for light_now in [0.2, 0.65, 1.0, 1.6] {
++            assert!((light(level(light_now)) - light_now).abs() < 0.001);
++        }
++        assert_eq!(light(2.0), 1.6);
++    }
++}
+diff --git a/apps/settings/src/phone_gestures.rs b/apps/settings/src/phone_gestures.rs
+new file mode 100644
+index 0000000..5000e28
+--- /dev/null
++++ b/apps/settings/src/phone_gestures.rs
+@@ -0,0 +1,176 @@
++//! What the fingerprint sensor and the side button do. The program
++//! `side-button` reads the file at every press; it is missing elsewhere,
++//! and then the page is not listed.
++
++use std::path::{Path, PathBuf};
++
++const HELPER: &str = "/usr/local/sbin/side-button";
++
++/// How an action is written in the file, and its name.
++pub const ACTIONS: [(&str, &str); 15] = [
++    ("nothing", "Nothing"),
++    ("music play-pause", "Play or pause"),
++    ("music next", "Next song"),
++    ("music previous", "Previous song"),
++    ("keys VolumeUp", "Volume up"),
++    ("keys VolumeDown", "Volume down"),
++    ("keys Super+VolumeUp", "Brighter screen"),
++    ("keys Super+VolumeDown", "Dimmer screen"),
++    ("keys Super+A", "App switcher"),
++    ("keys Super+V", "Home screen"),
++    ("keys Super+D", "Quick settings"),
++    ("keys Super+L", "Lock the screen"),
++    ("screenshot", "Screenshot"),
++    ("flashlight", "Flashlight"),
++    ("thermometer", "Take a temperature"),
++];
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct App {
++    pub id: String,
++    pub name: String,
++}
++
++pub fn present() -> bool {
++    Path::new(HELPER).exists()
++}
++
++fn file() -> Option<PathBuf> {
++    Some(PathBuf::from(std::env::var_os("HOME")?).join(".config/side-button.conf"))
++}
++
++/// The file's text; empty while there is none.
++pub fn read() -> String {
++    file()
++        .and_then(|path| std::fs::read_to_string(path).ok())
++        .unwrap_or_default()
++}
++
++pub fn action<'a>(text: &'a str, gesture: &str) -> &'a str {
++    text.lines()
++        .filter(|line| !line.starts_with('#'))
++        .filter_map(|line| line.split_once('='))
++        .filter(|(key, _)| key.trim() == gesture)
++        .last()
++        .map_or("nothing", |(_, action)| action.trim())
++}
++
++/// The text with one gesture changed and everything else kept.
++fn changed(text: &str, gesture: &str, action: &str) -> String {
++    let mut lines: Vec<String> = text
++        .lines()
++        .filter(|line| {
++            line.starts_with('#')
++                || line
++                    .split_once('=')
++                    .is_none_or(|(key, _)| key.trim() != gesture)
++        })
++        .map(str::to_owned)
++        .collect();
++    let place = text
++        .lines()
++        .position(|line| {
++            !line.starts_with('#')
++                && line
++                    .split_once('=')
++                    .is_some_and(|(key, _)| key.trim() == gesture)
++        })
++        .unwrap_or(lines.len())
++        .min(lines.len());
++    lines.insert(place, format!("{gesture} = {action}"));
++    lines.join("\n") + "\n"
++}
++
++pub fn set(gesture: &str, action: &str) -> std::io::Result<String> {
++    let path = file().ok_or(std::io::ErrorKind::NotFound)?;
++    let text = match std::fs::read_to_string(&path) {
++        Ok(text) => text,
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
++        Err(error) => return Err(error),
++    };
++    let text = changed(&text, gesture, action);
++    let new = path.with_extension("conf.new");
++    std::fs::write(&new, &text)?;
++    std::fs::rename(new, path)?;
++    Ok(text)
++}
++
++fn app(id: &str, text: &str) -> Option<App> {
++    let entry = text.split("[Desktop Entry]").nth(1)?;
++    let entry = entry.split("\n[").next()?;
++    let value = |key: &str| {
++        entry
++            .lines()
++            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
++            .map(str::trim)
++    };
++    let hidden = |key: &str| value(key) == Some("true");
++    if hidden("NoDisplay") || hidden("Hidden") || value("Type") != Some("Application") {
++        return None;
++    }
++    Some(App {
++        id: id.to_owned(),
++        name: value("Name")?.to_owned(),
++    })
++}
++
++/// The installed apps, by name.
++pub fn apps() -> Vec<App> {
++    let mut apps: Vec<App> = Vec::new();
++    let mut seen = std::collections::HashSet::new();
++    let own = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"));
++    let places = own
++        .into_iter()
++        .chain(["/usr/local/share", "/usr/share"].map(PathBuf::from));
++    for place in places {
++        let Ok(files) = std::fs::read_dir(place.join("applications")) else {
++            continue;
++        };
++        for file in files.flatten() {
++            let name = file.file_name().to_string_lossy().into_owned();
++            let Some(id) = name.strip_suffix(".desktop") else {
++                continue;
++            };
++            if !seen.insert(id.to_owned()) {
++                continue;
++            }
++            if let Ok(text) = std::fs::read_to_string(file.path()) {
++                apps.extend(app(id, &text));
++            }
++        }
++    }
++    apps.sort_by_key(|app| app.name.to_lowercase());
++    apps
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn changes_one_line() {
++        let text = "# once = explained\nonce = flashlight\nfinger up = nothing\n";
++        assert_eq!(action(text, "once"), "flashlight");
++        assert_eq!(action(text, "finger left"), "nothing");
++        assert_eq!(
++            changed(text, "once", "keys Super+A"),
++            "# once = explained\nonce = keys Super+A\nfinger up = nothing\n"
++        );
++        assert_eq!(
++            changed(text, "finger left", "music next"),
++            format!("{text}finger left = music next\n")
++        );
++        assert_eq!(changed("", "hold", "nothing"), "hold = nothing\n");
++        let twice = changed("once = a\nonce = b\n", "once", "c");
++        assert_eq!(twice, "once = c\n");
++    }
++
++    #[test]
++    fn lists_only_real_apps() {
++        let text = "[Desktop Entry]\nType=Application\nName=Maps\n[Desktop Action x]\nNoDisplay=true\n";
++        assert_eq!(app("maps", text).unwrap().name, "Maps");
++        assert!(app("x", "[Desktop Entry]\nType=Application\nName=X\nNoDisplay=true\n").is_none());
++        assert!(app("x", "[Desktop Entry]\nType=Link\nName=X\n").is_none());
++        assert!(app("x", "rubbish").is_none());
++    }
++}
 diff --git a/apps/settings/src/phone_power.rs b/apps/settings/src/phone_power.rs
 new file mode 100644
 index 0000000..359e8d6
@@ -232,19 +571,21 @@ index 0000000..a1695a3
 +    }
 +}
 diff --git a/apps/settings/src/settings.rs b/apps/settings/src/settings.rs
-index a81f00b..eac8148 100644
+index a81f00b..973d3ce 100644
 --- a/apps/settings/src/settings.rs
 +++ b/apps/settings/src/settings.rs
-@@ -34,6 +34,8 @@ mod phone;
+@@ -34,6 +34,10 @@ mod phone;
  mod plugin_options;
  mod plugins;
  mod position;
 +mod phone_power;
++mod phone_ambient;
++mod phone_gestures;
 +mod phone_usb;
  mod power;
  mod profile;
  mod shortcuts;
-@@ -668,6 +670,9 @@ struct Power {
+@@ -668,6 +672,9 @@ struct Power {
      changing_limits: HashSet<zbus::zvariant::OwnedObjectPath>,
      /// Whether UPower has been read, or found missing, once.
      read: bool,
@@ -254,28 +595,32 @@ index a81f00b..eac8148 100644
  }
  
  /// The mobile network as Settings knows it.
-@@ -808,6 +813,10 @@ pub struct Settings {
+@@ -808,6 +815,12 @@ pub struct Settings {
      mobile: Mobile,
      location: Location,
      power: Power,
 +    /// The phone's cable; None while its service does not run.
 +    usb: Option<crate::phone_usb::PhoneUsb>,
 +    changing_usb: bool,
++    gestures: phone_gestures::Gestures,
++    ambient: phone_ambient::Ambient,
 +    _usb: Task<()>,
      /// The device's own lights, read once: they are part of it.
      lights: Vec<crate::lights::Light>,
      /// Installed on-screen keyboard prediction dictionaries.
-@@ -1115,6 +1124,9 @@ impl Settings {
+@@ -1115,6 +1128,11 @@ impl Settings {
              location: Location::default(),
              _location: cx.spawn(async move |this, cx| Self::follow_location(this, cx).await),
              power: Power::default(),
 +            usb: None,
 +            changing_usb: false,
++            gestures: Default::default(),
++            ambient: Default::default(),
 +            _usb: cx.spawn(async move |this, cx| Self::follow_phone_usb(this, cx).await),
              lights: {
                  let lights = crate::lights::lights();
                  catalog::set_lights(!lights.is_empty());
-@@ -1314,6 +1326,9 @@ impl Settings {
+@@ -1314,6 +1332,9 @@ impl Settings {
              let _ = sleeps.update(cx, |_, cx| cx.notify());
          })
          .detach();
@@ -285,26 +630,522 @@ index a81f00b..eac8148 100644
          let (updates, received) = async_channel::unbounded();
          let _follow = cx.background_spawn(battery::follow(updates));
          while let Ok(state) = received.recv().await {
-@@ -1822,6 +1837,7 @@ impl Settings {
+@@ -1423,6 +1444,12 @@ impl Settings {
+         self.follow_traffic(cx);
+         self.follow_android(cx);
+         self.follow_app_info(cx);
++        if self.screen.is_page("ambient") {
++            self.open_ambient(cx);
++        }
++        if self.screen.is_page("gestures") {
++            self.open_gestures();
++        }
+         if self.screen.is_page("storage") {
+             self.read_storage(cx);
+         }
+@@ -1822,6 +1849,9 @@ impl Settings {
                  Content::Location => self.location_page(layer, cx),
                  Content::Bluetooth => self.bluetooth_page(layer, cx),
                  Content::Battery => self.battery_page(layer, cx),
 +                Content::Usb => self.usb_page(layer, cx),
++                Content::Gestures => self.gestures_page(layer, cx),
++                Content::Ambient => self.ambient_page(layer, cx),
                  Content::Lights => self.lights_page(layer, cx),
                  Content::Color => self.color_page(layer, cx),
                  Content::Display => self.display_page(layer, cx),
 diff --git a/apps/settings/src/settings/home.rs b/apps/settings/src/settings/home.rs
-index 70f5d46..e06194b 100644
+index 70f5d46..3fa24a7 100644
 --- a/apps/settings/src/settings/home.rs
 +++ b/apps/settings/src/settings/home.rs
-@@ -59,6 +59,7 @@ impl Settings {
+@@ -59,6 +59,9 @@ impl Settings {
                          | Content::Apps(_)
                          | Content::AboutDenial
                          | Content::Lights
 +                        | Content::Usb
++                        | Content::Gestures
++                        | Content::Ambient
                          | Content::Color
                          | Content::Display
                          | Content::OutputConfiguration
+diff --git a/apps/settings/src/settings/phone_ambient.rs b/apps/settings/src/settings/phone_ambient.rs
+new file mode 100644
+index 0000000..363d8de
+--- /dev/null
++++ b/apps/settings/src/settings/phone_ambient.rs
+@@ -0,0 +1,291 @@
++//! The page of the lock screen's clock and the always-on display: the
++//! clock's editor, and the pictures under the clock on the dark screen.
++
++use std::rc::Rc;
++
++use denial_look::words::tr;
++use denial_look_gpui::{Icon, icon, solid};
++use gpui::{Context, Div, ObjectFit, SharedString, StyledImage, div, img, prelude::*, px};
++
++use super::parts::ROW_PAD;
++use super::{Layer, Settings};
++use crate::phone_ambient::{self, Ambient as State, Choice, Picture};
++
++const MINUTES: [u32; 4] = [1, 5, 15, 60];
++const MINUTE_NAMES: [&str; 4] = ["1 min", "5 min", "15 min", "1 hour"];
++const STYLES: [&str; 2] = ["dimmed", "outline"];
++const STYLE_NAMES: [&str; 2] = ["Picture", "Outline"];
++
++#[derive(Default)]
++pub(super) struct Ambient {
++    state: Option<State>,
++    /// The user's pictures, while one to add is chosen.
++    choices: Option<Vec<Choice>>,
++    /// The helper is at work; a change meanwhile is saved after it.
++    busy: bool,
++    again: bool,
++}
++
++impl Settings {
++    pub(super) fn open_ambient(&mut self, cx: &mut Context<Self>) {
++        if phone_ambient::present() && !self.ambient.busy {
++            self.ambient.choices = None;
++            self.ambient_task(cx, phone_ambient::read);
++        }
++    }
++
++    /// Runs the helper beside the window and shows the state it answers.
++    fn ambient_task(
++        &mut self,
++        cx: &mut Context<Self>,
++        run: impl FnOnce() -> Option<State> + Send + 'static,
++    ) {
++        self.ambient.busy = true;
++        cx.notify();
++        cx.spawn(async move |this, cx| {
++            let state = cx.background_spawn(async move { run() }).await;
++            let _ = this.update(cx, |this, cx| {
++                this.ambient.busy = false;
++                if std::mem::take(&mut this.ambient.again) {
++                    this.save_ambient(cx);
++                    return;
++                }
++                match state {
++                    Some(state) => this.ambient.state = Some(state),
++                    None => this.note(tr("Could not save it"), cx),
++                }
++                cx.notify();
++            });
++        })
++        .detach();
++    }
++
++    fn save_ambient(&mut self, cx: &mut Context<Self>) {
++        if self.ambient.busy {
++            self.ambient.again = true;
++            return;
++        }
++        if let Some(state) = self.ambient.state.clone() {
++            self.ambient_task(cx, move || phone_ambient::save(&state));
++        }
++    }
++
++    fn change_picture(
++        &mut self,
++        file: &str,
++        save: bool,
++        cx: &mut Context<Self>,
++        change: impl FnOnce(&mut Picture),
++    ) {
++        let Some(picture) = self
++            .ambient
++            .state
++            .as_mut()
++            .and_then(|state| state.pictures.iter_mut().find(|p| p.file == file))
++        else {
++            return;
++        };
++        change(picture);
++        cx.notify();
++        if save {
++            self.save_ambient(cx);
++        }
++    }
++
++    pub(super) fn ambient_page(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
++        let live = layer.live();
++        let row = self
++            .row(
++                "ambient-clock",
++                None,
++                "Move and style the clock",
++                Some("Place, size, font and colour. Opens the lock screen's editor".into()),
++                (false, true),
++            )
++            .child(self.chevron());
++        let mut parts = vec![
++            self.labelled("Lock screen clock")
++                .child(self.live(row, live, cx, |this, _, cx| this.edit_lock_screen(cx))),
++        ];
++        let Some(state) = &self.ambient.state else {
++            return parts;
++        };
++        parts.push(self.ambient_add(live, cx));
++        for picture in &state.pictures {
++            parts.push(self.ambient_picture(picture, live, cx));
++        }
++        if state.pictures.iter().filter(|picture| picture.on).count() > 1 {
++            let picked = MINUTES.iter().position(|&minutes| minutes == state.minutes);
++            parts.push(self.labelled("Next picture after").child(
++                div().px(px(ROW_PAD)).pt(px(6.)).pb(px(14.)).child(self.segmented(
++                    &MINUTE_NAMES,
++                    picked.unwrap_or(MINUTES.len()),
++                    live,
++                    cx,
++                    Rc::new(|this: &mut Self, ix, _, cx| {
++                        if let Some(state) = &mut this.ambient.state {
++                            state.minutes = MINUTES[ix];
++                        }
++                        this.save_ambient(cx);
++                    }),
++                )),
++            ));
++        }
++        parts
++    }
++
++    /// Adding a picture: the newest ones of the user's folders to tap.
++    fn ambient_add(&self, live: bool, cx: &mut Context<Self>) -> Div {
++        let open = self.ambient.choices.is_some();
++        let row = self
++            .row(
++                "ambient-add",
++                None,
++                "Add a picture",
++                Some("Shows below the clock while the screen is dark".into()),
++                (false, !open),
++            )
++            .child(icon(
++                if open { Icon::Close } else { Icon::Plus },
++                px(20.),
++                solid(self.look.palette.secondary),
++            ));
++        let mut island = self
++            .labelled("Always-on display pictures")
++            .child(self.live(row, live, cx, |this, _, cx| this.toggle_choices(cx)));
++        if let Some(choices) = &self.ambient.choices {
++            if choices.is_empty() {
++                island = island.child(self.phone_power_line("No pictures in Pictures or Downloads"));
++            }
++            let mut grid = div().flex().flex_wrap().gap(px(8.)).px(px(ROW_PAD)).pb(px(14.));
++            for choice in choices {
++                let path = choice.path.clone();
++                let tile = div()
++                    .id(SharedString::from(format!("add {path}")))
++                    .size(px(88.))
++                    .rounded(px(12.))
++                    .overflow_hidden()
++                    .child(
++                        img(choice.small.clone())
++                            .size_full()
++                            .rounded(px(12.))
++                            .object_fit(ObjectFit::Cover),
++                    );
++                grid = grid.child(self.live(
++                    tile,
++                    live && !self.ambient.busy,
++                    cx,
++                    move |this, _, cx| {
++                        let path = path.clone();
++                        this.ambient.choices = None;
++                        this.ambient_task(cx, move || phone_ambient::add(&path));
++                    },
++                ));
++            }
++            island = island.child(grid);
++        }
++        island
++    }
++
++    fn toggle_choices(&mut self, cx: &mut Context<Self>) {
++        if self.ambient.choices.take().is_some() {
++            cx.notify();
++            return;
++        }
++        cx.spawn(async move |this, cx| {
++            let found = cx
++                .background_spawn(async { phone_ambient::choices().unwrap_or_default() })
++                .await;
++            let _ = this.update(cx, |this, cx| {
++                this.ambient.choices = Some(found);
++                cx.notify();
++            });
++        })
++        .detach();
++    }
++
++    fn ambient_picture(&self, picture: &Picture, live: bool, cx: &mut Context<Self>) -> Div {
++        let id = |part: &str| SharedString::from(format!("{part} {}", picture.file));
++        let (on, file) = (picture.on, picture.file.clone());
++        let row = self
++            .row(id("show"), None, "Show this picture", None, (false, false))
++            .child(self.toggle(on));
++        let toggled = file.clone();
++        let mut island = denial_look_gpui::island(&self.look)
++            .child(
++                div().p(px(ROW_PAD)).pb(px(4.)).child(
++                    div()
++                        .w_full()
++                        .h(px(210.))
++                        .rounded(px(14.))
++                        .bg(gpui::black())
++                        .overflow_hidden()
++                        .child(
++                            img(picture.preview.clone())
++                                .size_full()
++                                .object_fit(ObjectFit::Contain),
++                        ),
++                ),
++            )
++            .child(self.live(row, live, cx, move |this, _, cx| {
++                this.change_picture(&toggled, true, cx, |picture| picture.on = !on)
++            }));
++        if on {
++            let picked = STYLES.iter().position(|&style| style == picture.style);
++            let styled = file.clone();
++            let slid = file.clone();
++            island = island
++                .child(
++                    div().px(px(ROW_PAD)).pt(px(4.)).pb(px(8.)).child(self.segmented(
++                        &STYLE_NAMES,
++                        picked.unwrap_or(0),
++                        live,
++                        cx,
++                        Rc::new(move |this: &mut Self, ix, _, cx| {
++                            this.change_picture(&styled, true, cx, |picture| {
++                                picture.style = STYLES[ix].to_owned()
++                            })
++                        }),
++                    )),
++                )
++                .child(self.slider_row(
++                    id("light"),
++                    None,
++                    "Brightness",
++                    None,
++                    format!("{} %", (picture.light * 100.0).round()).into(),
++                    phone_ambient::level(picture.light),
++                    live,
++                    (false, false),
++                    cx,
++                    Rc::new(move |this, level, done, cx| {
++                        this.change_picture(&slid, done, cx, |picture| {
++                            picture.light = phone_ambient::light(level)
++                        })
++                    }),
++                ));
++        }
++        let row = self
++            .row(
++                id("remove"),
++                None,
++                "Remove",
++                Some("The original stays in your folder".into()),
++                (false, true),
++            )
++            .child(icon(
++                Icon::Delete,
++                px(20.),
++                solid(self.look.palette.secondary),
++            ));
++        island.child(self.live(
++            row,
++            live && !self.ambient.busy,
++            cx,
++            move |this, _, cx| {
++                let file = file.clone();
++                this.ambient_task(cx, move || phone_ambient::remove(&file));
++            },
++        ))
++    }
++}
+diff --git a/apps/settings/src/settings/phone_gestures.rs b/apps/settings/src/settings/phone_gestures.rs
+new file mode 100644
+index 0000000..467585f
+--- /dev/null
++++ b/apps/settings/src/settings/phone_gestures.rs
+@@ -0,0 +1,176 @@
++//! The page of the fingerprint sensor and the side button: every gesture
++//! with what it does; tapping one opens the choices under it.
++
++use denial_look_gpui::{Icon, icon, solid};
++use gpui::{Context, Div, SharedString, prelude::*, px};
++
++use super::{Layer, Settings};
++use crate::phone_gestures::{self, ACTIONS, App};
++
++const FINGER: [(&str, &str); 7] = [
++    ("finger once", "Tap"),
++    ("finger twice", "Double tap"),
++    ("finger hold", "Hold"),
++    ("finger up", "Swipe up"),
++    ("finger down", "Swipe down"),
++    ("finger left", "Swipe left"),
++    ("finger right", "Swipe right"),
++];
++const BUTTON: [(&str, &str); 3] = [
++    ("once", "Press"),
++    ("twice", "Press twice"),
++    ("hold", "Hold"),
++];
++
++#[derive(Default)]
++pub(super) struct Gestures {
++    text: String,
++    apps: Vec<App>,
++    /// The gesture whose choices show, and whether its apps do.
++    open: Option<(&'static str, bool)>,
++}
++
++impl Gestures {
++    fn read() -> Self {
++        Self {
++            text: phone_gestures::read(),
++            apps: phone_gestures::apps(),
++            open: None,
++        }
++    }
++
++    fn named(&self, action: &str) -> SharedString {
++        if let Some((_, name)) = ACTIONS.iter().find(|(written, _)| *written == action) {
++            return (*name).into();
++        }
++        match action.strip_prefix("open ") {
++            Some(id) => match self.apps.iter().find(|app| app.id == id) {
++                Some(app) => format!("Open {}", app.name).into(),
++                None => "Open an app that is gone".into(),
++            },
++            None => action.to_owned().into(),
++        }
++    }
++}
++
++impl Settings {
++    pub(super) fn open_gestures(&mut self) {
++        if phone_gestures::present() {
++            self.gestures = Gestures::read();
++        }
++    }
++
++    pub(super) fn gestures_page(&self, layer: Layer, cx: &mut Context<Self>) -> Vec<Div> {
++        let mut parts = Vec::new();
++        for (label, gestures) in [
++            ("Fingerprint sensor", &FINGER[..]),
++            ("Side button", &BUTTON[..]),
++        ] {
++            let mut island = self.labelled(label);
++            let count = gestures.len();
++            for (ix, &(gesture, title)) in gestures.iter().enumerate() {
++                let now = phone_gestures::action(&self.gestures.text, gesture);
++                let open = self.gestures.open.filter(|(which, _)| *which == gesture);
++                let row = self
++                    .row(
++                        SharedString::from(gesture),
++                        None,
++                        title,
++                        Some(self.gestures.named(now)),
++                        (false, ix + 1 == count && open.is_none()),
++                    )
++                    .child(icon(
++                        if open.is_some() {
++                            Icon::ChevronUp
++                        } else {
++                            Icon::ChevronDown
++                        },
++                        px(20.),
++                        solid(self.look.palette.secondary),
++                    ));
++                island = island.child(self.live(row, layer.live(), cx, move |this, _, cx| {
++                    let closed = this.gestures.open.is_none_or(|(which, _)| which != gesture);
++                    this.gestures.open = closed.then_some((gesture, false));
++                    cx.notify();
++                }));
++                if let Some((_, apps)) = open {
++                    island = island.child(self.gesture_choices(gesture, now, apps, layer, cx));
++                }
++            }
++            parts.push(island);
++        }
++        parts
++    }
++
++    fn gesture_choices(
++        &self,
++        gesture: &'static str,
++        now: &str,
++        apps: bool,
++        layer: Layer,
++        cx: &mut Context<Self>,
++    ) -> Div {
++        let mut list = gpui::div().flex().flex_col().pl(px(20.)).pb(px(8.));
++        let mut choices: Vec<(String, SharedString)> = Vec::new();
++        if apps {
++            for app in &self.gestures.apps {
++                choices.push((format!("open {}", app.id), app.name.clone().into()));
++            }
++        } else {
++            for (written, name) in ACTIONS {
++                choices.push((written.to_owned(), name.into()));
++            }
++        }
++        for (written, name) in choices {
++            let picked = written == now;
++            let row = self
++                .row(
++                    SharedString::from(format!("{gesture}: {written}")),
++                    None,
++                    name,
++                    None,
++                    (false, false),
++                )
++                .when(picked, |row| {
++                    row.child(icon(
++                        Icon::Delivered,
++                        px(20.),
++                        solid(self.look.accent),
++                    ))
++                });
++            list = list.child(self.live(row, layer.live(), cx, move |this, _, cx| {
++                this.set_gesture(gesture, &written, cx)
++            }));
++        }
++        if !apps {
++            let row = self
++                .row(
++                    SharedString::from(format!("{gesture}: apps")),
++                    None,
++                    "Open an app",
++                    None,
++                    (false, false),
++                )
++                .child(self.chevron());
++            list = list.child(self.live(row, layer.live(), cx, move |this, _, cx| {
++                this.gestures.open = Some((gesture, true));
++                cx.notify();
++            }));
++        }
++        list
++    }
++
++    fn set_gesture(&mut self, gesture: &'static str, action: &str, cx: &mut Context<Self>) {
++        match phone_gestures::set(gesture, action) {
++            Ok(text) => {
++                self.gestures.text = text;
++                self.gestures.open = None;
++            }
++            Err(error) => {
++                eprintln!("settings: gestures: {error}");
++                self.note("Could not save it", cx);
++            }
++        }
++        cx.notify();
++    }
++}
 diff --git a/apps/settings/src/settings/phone_power.rs b/apps/settings/src/settings/phone_power.rs
 new file mode 100644
 index 0000000..909d6f0
@@ -757,3 +1598,16 @@ index ce86ec3..139f092 100644
          (_, Some(until)) => fill("About {time} left", &[("time", &lasting(until))]),
          (_, None) if plugged => tr("Plugged in").to_owned(),
          (_, None) => tr("On battery").to_owned(),
+diff --git a/apps/settings/src/settings/system.rs b/apps/settings/src/settings/system.rs
+index ed6658b..f0310fb 100644
+--- a/apps/settings/src/settings/system.rs
++++ b/apps/settings/src/settings/system.rs
+@@ -412,7 +412,7 @@ impl Settings {
+     }
+ 
+     /// The shell draws the lock screen over this app to edit it.
+-    fn edit_lock_screen(&mut self, cx: &mut Context<Self>) {
++    pub(super) fn edit_lock_screen(&mut self, cx: &mut Context<Self>) {
+         let link = self.denial.link.clone();
+         cx.spawn(async move |this, cx| {
+             if link.edit_lock_screen().await.is_err() {

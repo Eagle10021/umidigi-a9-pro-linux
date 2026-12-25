@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Store
+Comment=Find, install, update and remove apps from Flathub
+Exec=/usr/lib/denial-apps/store
+TryExec=/usr/lib/denial-apps/store
+Icon=org.denialwm.Packages
+Terminal=false
+Categories=System;PackageManager;
+Keywords=software;install;update;flathub;apps;

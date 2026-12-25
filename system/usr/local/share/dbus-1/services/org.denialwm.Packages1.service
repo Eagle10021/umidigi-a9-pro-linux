@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.denialwm.Packages1
+Exec=/usr/local/lib/a9/store-service

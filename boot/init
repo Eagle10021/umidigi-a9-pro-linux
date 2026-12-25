@@ -24,7 +24,7 @@ done
 g=/config/usb_gadget/a9; udc=$(ls /sys/class/udc 2>/dev/null | head -1)
 if [ -n "$udc" ]; then
     mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 $g/functions/ncm.usb0 $g/functions/acm.usb0
-    echo 0x1d6b >$g/idVendor; echo 0x0104 >$g/idProduct
+    echo 0xf055 >$g/idVendor; echo 0x0a90 >$g/idProduct
     echo "@NAME@" >$g/strings/0x409/product; echo a9test >$g/strings/0x409/serialnumber
     echo 02:a9:00:00:00:01 >$g/functions/ncm.usb0/dev_addr; echo 02:a9:00:00:00:02 >$g/functions/ncm.usb0/host_addr
     ln -s $g/functions/ncm.usb0 $g/functions/acm.usb0 $g/configs/c.1/

@@ -323,10 +323,18 @@ index 9574b8e..9de4e8a 100644
          final dateStyle = TextStyle(
            color: semi,
 diff --git a/plugins/denial_desktop/lib/src/core/denial_shell.dart b/plugins/denial_desktop/lib/src/core/denial_shell.dart
-index 23585c4..af8699a 100644
+index 23585c4..d22d106 100644
 --- a/plugins/denial_desktop/lib/src/core/denial_shell.dart
 +++ b/plugins/denial_desktop/lib/src/core/denial_shell.dart
-@@ -28,6 +28,7 @@ import 'package:denial_flutter_sdk/wallpaper.dart';
+@@ -17,6 +17,7 @@ import '../desktop/desktop_pet_holds.dart';
+ import '../features/mobile/mobile_rotate_button.dart';
+ import '../features/mobile/mobile_selection_overlay_layer.dart';
+ import '../features/mobile/mobile_system_overlay_layer.dart';
++import '../features/mobile/start_cover.dart';
+ import '../state/phone_desk.dart';
+ 
+ import 'package:denial_flutter_sdk/localization.dart';
+@@ -28,6 +29,7 @@ import 'package:denial_flutter_sdk/wallpaper.dart';
  import '../widgets/fingerprint_mark.dart';
  import '../widgets/input_layout_publisher.dart';
  import '../widgets/mobile_screenshot_flash.dart';
@@ -334,15 +342,140 @@ index 23585c4..af8699a 100644
  import '../widgets/mobile_volume_hud.dart';
  import '../widgets/low_battery_notification_binding.dart';
  import '../widgets/network_sign_in_binding.dart';
-@@ -350,6 +351,8 @@ class _ProfileScene extends StatelessWidget {
-             const FirstUserSetupLayer(),
-             // A PIN or password an application asks for, under the keyboard.
-             const UserVerificationSheet(),
-+            // What the cable is used for, when something is plugged in.
-+            const PhoneUsbSheet(),
-             const SystemKeyboardLayer(hints: true),
-             // Above the keyboard so any gesture on the navigation pill closes
-             // the keyboard and performs the gesture normally.
+@@ -326,44 +328,55 @@ class _ProfileScene extends StatelessWidget {
+         child: Stack(
+           fit: StackFit.expand,
+           children: [
+-            ShellPopupHost(
+-              child: ShellSecureStage(
+-                useConfiguredLockAnimation:
+-                    policyProfile == ReferenceShellProfile.desktop,
+-                scene: ShellOverlayHost(
+-                  child: Stack(
+-                    fit: StackFit.expand,
+-                    children: [
+-                      scene.content,
+-                      ...scene.overlays,
+-                      const MobileSelectionOverlayLayer(),
+-                      const MobileRotateButton(),
+-                    ],
++            StartCoverStage(
++              child: Stack(
++                fit: StackFit.expand,
++                children: [
++                  ShellPopupHost(
++                    child: ShellSecureStage(
++                      useConfiguredLockAnimation:
++                          policyProfile == ReferenceShellProfile.desktop,
++                      scene: ShellOverlayHost(
++                        child: Stack(
++                          fit: StackFit.expand,
++                          children: [
++                            scene.content,
++                            ...scene.overlays,
++                            const MobileSelectionOverlayLayer(),
++                            const MobileRotateButton(),
++                          ],
++                        ),
++                      ),
++                      chrome: scene.chrome,
++                    ),
+                   ),
+-                ),
+-                chrome: scene.chrome,
++                  const MobileSystemOverlayLayer(),
++                  // Before the device has a person's account, setup covers all of
++                  // the above; the keyboard stays over it.
++                  const FirstUserSetupLayer(),
++                  // A PIN or password an application asks for, under the keyboard.
++                  const UserVerificationSheet(),
++                  // What the cable is used for, when something is plugged in.
++                  const PhoneUsbSheet(),
++                  const SystemKeyboardLayer(hints: true),
++                  // Above the keyboard so any gesture on the navigation pill closes
++                  // the keyboard and performs the gesture normally.
++                  const BottomGestureHandle(),
++                  // Over everything on the phone, like the lock screen it comes
++                  // from.
++                  const UnlockedAmbientDisplay(),
++                  // The fingerprint sensor, for the lock screen, the ambient
++                  // display and applications alike.
++                  const FingerprintMark(),
++                  // Volume shows over the lock screen too, as on any phone.
++                  const MobileVolumeHud(),
++                  // Above everything, the lock screen included.
++                  const MobileScreenshotFlash(),
++                ],
+               ),
+             ),
+-            const MobileSystemOverlayLayer(),
+-            // Before the device has a person's account, setup covers all of
+-            // the above; the keyboard stays over it.
+-            const FirstUserSetupLayer(),
+-            // A PIN or password an application asks for, under the keyboard.
+-            const UserVerificationSheet(),
+-            const SystemKeyboardLayer(hints: true),
+-            // Above the keyboard so any gesture on the navigation pill closes
+-            // the keyboard and performs the gesture normally.
+-            const BottomGestureHandle(),
+-            // Over everything on the phone, like the lock screen it comes
+-            // from.
+-            const UnlockedAmbientDisplay(),
+-            // The fingerprint sensor, for the lock screen, the ambient
+-            // display and applications alike.
+-            const FingerprintMark(),
+-            // Volume shows over the lock screen too, as on any phone.
+-            const MobileVolumeHud(),
+-            // Above everything, the lock screen included.
+-            const MobileScreenshotFlash(),
++            // The phone's start animation, until the home screen is whole.
++            const StartCover(),
+           ],
+         ),
+       ),
+diff --git a/plugins/denial_desktop/lib/src/core/shell_runtime_bindings.dart b/plugins/denial_desktop/lib/src/core/shell_runtime_bindings.dart
+index f561d78..3e9de6f 100644
+--- a/plugins/denial_desktop/lib/src/core/shell_runtime_bindings.dart
++++ b/plugins/denial_desktop/lib/src/core/shell_runtime_bindings.dart
+@@ -129,9 +129,38 @@ class _ShellRuntimeBindingsState extends ConsumerState<ShellRuntimeBindings> {
+       if (event.action == DenialShellAction.clientPointerPressed) {
+         ref.read(shellClientPointerPressesProvider.notifier).notePress();
+       }
++      if (ref.read(effectiveShellPresentationProvider) ==
++          ReferenceShellProfile.mobile) {
++        _phoneShortcut(event.action);
++      }
+     });
+   }
+ 
++  /// The desktop's shortcuts on the phone, where its buttons use them: the
++  /// overview is recents, the dashboard the quick settings, and what would
++  /// open the desktop's clipboard goes home.
++  void _phoneShortcut(DenialShellAction action) {
++    final shell = ref.read(referenceShellProvider);
++    if (shell.locked) return;
++    final controller = ref.read(referenceShellProvider.notifier);
++    switch (action) {
++      case DenialShellAction.overview when shell.overviewVisible:
++        controller.closeOverview();
++      case DenialShellAction.overview:
++        controller.openOverview();
++      case DenialShellAction.dashboard when shell.quickSettingsVisible:
++        controller.closeQuickSettings();
++      case DenialShellAction.dashboard:
++        controller.openQuickSettings();
++      case DenialShellAction.clipboard when shell.quickSettingsVisible:
++        controller.closeQuickSettings();
++      case DenialShellAction.clipboard:
++        controller.goHome();
++      default:
++        break;
++    }
++  }
++
+   @override
+   void dispose() {
+     unawaited(_powerMenuRequests?.cancel());
 diff --git a/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart b/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart
 index e53b0ad..c7a78b9 100644
 --- a/plugins/denial_desktop/lib/src/features/default_shell/default_shell_app.dart
@@ -509,6 +642,891 @@ index 0000000..2629270
 +    },
 +  );
 +}
+diff --git a/plugins/denial_desktop/lib/src/features/mobile/start_cover.dart b/plugins/denial_desktop/lib/src/features/mobile/start_cover.dart
+new file mode 100644
+index 0000000..948e814
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/features/mobile/start_cover.dart
+@@ -0,0 +1,285 @@
++import 'dart:async';
++import 'dart:io';
++import 'dart:math' as math;
++import 'dart:ui' as ui;
++
++import 'package:denial_flutter_sdk/applications.dart';
++import 'package:denial_flutter_sdk/state.dart' show displayLayoutProvider;
++import 'package:denial_flutter_sdk/wallpaper.dart';
++import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
++import 'package:flutter/scheduler.dart' show Ticker;
++import 'package:flutter/widgets.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import 'start_cover_painter.dart';
++
++/// Carries the phone's start animation on over the whole shell until the home
++/// screen under it is whole: its apps read, its wallpaper decoded. Then the
++/// emblem's triangle becomes a window onto it, and the view moves in through
++/// the window until the home screen fills the display. Once in a shell's life.
++class StartCover extends ConsumerStatefulWidget {
++  const StartCover({super.key});
++
++  @override
++  ConsumerState<StartCover> createState() => _StartCoverState();
++}
++
++class _StartCoverState extends ConsumerState<StartCover>
++    with SingleTickerProviderStateMixin {
++  static bool _shown = false;
++
++  /// When the start animation began, in seconds the system has been up;
++  /// `bootanim` writes it. Without it the cover has a clock of its own.
++  static const String _beganFile = '/dev/start-animation';
++
++  /// The animation has everything in place from here on.
++  static const double _settled = 3;
++
++  /// A home screen that cannot be read is shown as it is.
++  static const Duration _patience = Duration(seconds: 5);
++
++  /// Two pictures of the display, in seconds.
++  static const double _longestStep = .036;
++
++  /// Icons decode after the grid is there, a moment after the wallpaper.
++  static const Duration _settle = Duration(milliseconds: 350);
++
++  final _clock = ValueNotifier<double>(_settled);
++  Ticker? _ticker;
++  Timer? _limit;
++  Timer? _open;
++  double _begin = _settled;
++  double _opened = -1;
++  Duration _last = Duration.zero;
++  bool _preparing = false;
++  StartCoverPictures? _pictures;
++  ui.Image? _behind;
++  int _steady = 0;
++  double _waited = 0;
++  int _drawn = 0;
++  double _longest = 0;
++  String? _decoding;
++  bool _wallpaper = false;
++
++  bool get _done => _ticker == null;
++
++  @override
++  void initState() {
++    super.initState();
++    if (_shown) return;
++    _shown = true;
++    _begin = _elapsed() ?? _settled;
++    _clock.value = _begin;
++    _ticker = createTicker(_tick)..start();
++    _limit = Timer(_patience, _openNow);
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      _tellStart();
++      unawaited(_drawBehind());
++    });
++  }
++
++  void _tick(Duration passed) {
++    final step = (passed - _last).inMicroseconds / 1e6;
++    _last = passed;
++    if (_opened >= 0) {
++      // A late picture slows the opening down; it never jumps.
++      _opened += math.min(step, _longestStep);
++      _drawn++;
++      _longest = math.max(_longest, step);
++      if (_opened > StartCoverPainter.openingLength + .03) {
++        _finish();
++        return;
++      }
++    } else if (_pictures != null) {
++      // The rest of the start is still at work: the opening waits until
++      // pictures come evenly.
++      _steady = step < .03 ? _steady + 1 : 0;
++      _waited += step;
++      if (_steady >= 8 || _waited > 1.5) {
++        _opened = 0;
++        StartCoverStage._resting.value = true;
++      }
++    }
++    _clock.value = _begin + passed.inMicroseconds / 1e6;
++  }
++
++  /// Seconds since the start animation began, while it is a fresh start.
++  static double? _elapsed() {
++    try {
++      final began = double.parse(File(_beganFile).readAsStringSync().trim());
++      final up = double.parse(
++        File('/proc/uptime').readAsStringSync().split(' ').first,
++      );
++      final elapsed = up - began;
++      return elapsed >= _settled && elapsed < 90 ? elapsed : null;
++    } on Object {
++      return null;
++    }
++  }
++
++  /// Tells `bootanim` that the shell draws now: it stops.
++  static void _tellStart([String note = '']) {
++    final run = Platform.environment['XDG_RUNTIME_DIR'];
++    if (run == null) return;
++    unawaited(
++      File(
++        '$run/start-cover',
++      ).writeAsString(note).then((_) {}, onError: (_) {}),
++    );
++  }
++
++  double _opening() => _opened;
++
++  StartCoverPictures? _made() => _pictures;
++
++  ui.Image? _ground() => _behind;
++
++  Future<void> _drawBehind() async {
++    if (!mounted || _done) return;
++    final image = await StartCoverPainter.prepareBehind(
++      MediaQuery.sizeOf(context),
++      MediaQuery.devicePixelRatioOf(context),
++    );
++    if (!mounted || _done) {
++      image.dispose();
++      return;
++    }
++    _behind = image;
++  }
++
++  Future<void> _openNow() async {
++    if (_done || _preparing) return;
++    _preparing = true;
++    final density = MediaQuery.devicePixelRatioOf(context);
++    final stage = StartCoverStage._key.currentContext?.findRenderObject();
++    try {
++      final boundary = stage! as RenderRepaintBoundary;
++      final pictures = await StartCoverPainter.prepare(
++        await boundary.toImage(pixelRatio: density),
++        _clock.value,
++        boundary.size,
++        density,
++      );
++      if (!mounted || _done) {
++        pictures.dispose();
++        return;
++      }
++      _pictures = pictures;
++    } on Object {
++      // Without its picture the shell shows at once.
++      if (mounted && !_done) _finish();
++    }
++  }
++
++  void _finish() {
++    _limit?.cancel();
++    _open?.cancel();
++    _ticker?.dispose();
++    StartCoverStage._resting.value = false;
++    _tellStart(
++      '$_drawn pictures, longest ${(_longest * 1000).round()} ms, '
++      'waited ${(_waited * 1000).round()} ms\n',
++    );
++    // The shell's own first picture comes before the cover's last one goes.
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted) return;
++      setState(() => _ticker = null);
++      _pictures?.dispose();
++      _pictures = null;
++      _behind?.dispose();
++      _behind = null;
++    });
++    WidgetsBinding.instance.scheduleFrame();
++  }
++
++  void _check(bool apps, String wallpaper, ImageProvider? image) {
++    if (_decoding != wallpaper) {
++      _decoding = wallpaper;
++      _wallpaper = image == null;
++      if (image != null) {
++        unawaited(
++          precacheImage(image, context, onError: (_, _) {}).then((_) {
++            if (!mounted || _done || _decoding != wallpaper) return;
++            setState(() => _wallpaper = true);
++          }),
++        );
++      }
++    }
++    if (apps && _wallpaper) {
++      _open ??= Timer(_settle, _openNow);
++    } else {
++      _open?.cancel();
++      _open = null;
++    }
++  }
++
++  @override
++  void dispose() {
++    _limit?.cancel();
++    _open?.cancel();
++    _ticker?.dispose();
++    _pictures?.dispose();
++    _behind?.dispose();
++    _clock.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    if (_done) return const SizedBox.shrink();
++    final apps = ref.watch(
++      homeGridControllerProvider.select(
++        (value) => value.hasError || value.asData != null,
++      ),
++    );
++    final assignment = ref.watch(
++      wallpaperControllerProvider.select((state) => state.assignment),
++    );
++    final size = MediaQuery.sizeOf(context);
++    // The picture and size home shows, so that it is decoded only once.
++    final output = ref.watch(displayLayoutProvider)?.outputs.firstOrNull;
++    final pixels =
++        output?.pixelSize ?? size * MediaQuery.devicePixelRatioOf(context);
++    final resource = output == null
++        ? assignment.all
++        : assignment.forOutput(output.name);
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted || _done) return;
++      _check(
++        apps,
++        '${resource.persistenceValue} $pixels',
++        wallpaperImageProvider(resource, targetPixelSize: pixels),
++      );
++    });
++    return RepaintBoundary(
++      child: CustomPaint(
++        size: Size.infinite,
++        painter: StartCoverPainter(
++          clock: _clock,
++          opening: _opening,
++          behind: _ground,
++          pictures: _made,
++        ),
++      ),
++    );
++  }
++}
++
++/// Holds the shell under [StartCover], which takes a picture of it for the
++/// opening; while that plays the shell itself is not drawn.
++class StartCoverStage extends StatelessWidget {
++  const StartCoverStage({super.key, required this.child});
++
++  static final _key = GlobalKey();
++  static final _resting = ValueNotifier<bool>(false);
++
++  final Widget child;
++
++  @override
++  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
++    valueListenable: _resting,
++    builder: (context, resting, child) =>
++        Opacity(opacity: resting ? 0 : 1, child: child),
++    child: RepaintBoundary(key: _key, child: child),
++  );
++}
+diff --git a/plugins/denial_desktop/lib/src/features/mobile/start_cover_letters.dart b/plugins/denial_desktop/lib/src/features/mobile/start_cover_letters.dart
+new file mode 100644
+index 0000000..e38512e
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/features/mobile/start_cover_letters.dart
+@@ -0,0 +1,70 @@
++/// Lettering of the start animation, made by outlines.py from the font Outfit
++/// (OFL), in pixels of a 1080 wide screen.
++library;
++
++const startCoverName =
++    'M234.7 1224.2 280.3 1104.5H314.5L359.6 1224.2H324.6L291.2 1122.5H303'
++    '.3L269.0 1224.2ZM264.3 1204.0V1177.8H331.2V1204.0ZM374.2 1224.2 414.'
++    '3 1168.7 426.9 1171.4Q424.1 1175.6 421.5 1178.6Q418.9 1181.7 415.2 1'
++    '183.3Q411.5 1185.0 405.1 1185.0Q393.5 1185.0 384.0 1179.6Q374.5 1174'
++    '.1 368.9 1164.9Q363.3 1155.8 363.3 1144.5Q363.3 1132.6 369.4 1123.1Q'
++    '375.5 1113.6 386.0 1108.1Q396.5 1102.5 409.6 1102.5Q422.9 1102.5 433'
++    '.3 1108.1Q443.7 1113.6 449.9 1123.1Q456.0 1132.6 456.0 1144.5Q456.0 '
++    '1158.6 446.3 1172.9L411.5 1224.2ZM409.6 1160.7Q413.8 1160.7 417.1 11'
++    '58.7Q420.4 1156.8 422.2 1153.3Q424.1 1149.9 424.1 1145.5Q424.1 1141.'
++    '2 422.2 1137.7Q420.4 1134.3 417.1 1132.3Q413.8 1130.4 409.6 1130.4Q4'
++    '05.4 1130.4 402.2 1132.3Q398.9 1134.3 397.0 1137.7Q395.2 1141.2 395.'
++    '2 1145.5Q395.2 1149.9 397.0 1153.3Q398.9 1156.8 402.2 1158.7Q405.4 1'
++    '160.7 409.6 1160.7ZM526.1 1182.2V1158.0H547.7Q551.6 1158.0 554.9 115'
++    '6.4Q558.1 1154.8 560.2 1151.5Q562.2 1148.2 562.2 1143.4Q562.2 1138.5'
++    ' 560.2 1135.2Q558.1 1131.9 554.9 1130.3Q551.6 1128.7 547.7 1128.7H52'
++    '6.1V1104.5H554.3Q565.9 1104.5 575.2 1109.2Q584.5 1113.8 590.0 1122.4'
++    'Q595.4 1131.1 595.4 1143.4Q595.4 1155.4 590.0 1164.2Q584.5 1172.9 57'
++    '5.2 1177.5Q565.9 1182.2 554.3 1182.2ZM498.8 1224.2V1104.5H532.4V1224'
++    '.2ZM634.6 1176.4V1153.3H654.9Q661.8 1153.3 665.4 1149.9Q669.0 1146.5'
++    ' 669.0 1141.0Q669.0 1135.5 665.4 1132.1Q661.8 1128.7 654.9 1128.7H63'
++    '4.6V1104.5H660.3Q672.7 1104.5 682.1 1109.1Q691.5 1113.6 696.9 1121.7'
++    'Q702.3 1129.7 702.3 1140.5Q702.3 1151.2 696.8 1159.3Q691.4 1167.4 68'
++    '1.6 1171.9Q671.9 1176.4 658.6 1176.4ZM607.4 1224.2V1104.5H641.0V1224'
++    '.2ZM671.9 1224.2 639.3 1173.1 669.5 1166.5 710.0 1224.2ZM777.9 1226.'
++    '5Q763.8 1226.5 751.9 1221.8Q740.1 1217.1 731.3 1208.7Q722.4 1200.3 7'
++    '17.6 1188.9Q712.7 1177.5 712.7 1164.2Q712.7 1150.7 717.5 1139.5Q722.'
++    '3 1128.2 731.0 1119.8Q739.8 1111.4 751.6 1106.8Q763.4 1102.2 777.6 1'
++    '102.2Q791.7 1102.2 803.5 1106.8Q815.4 1111.4 824.1 1119.8Q832.8 1128'
++    '.2 837.6 1139.6Q842.4 1150.9 842.4 1164.4Q842.4 1177.6 837.6 1189.0Q'
++    '832.8 1200.3 824.1 1208.8Q815.4 1217.3 803.6 1221.9Q791.8 1226.5 777'
++    '.9 1226.5ZM777.6 1196.9Q787.0 1196.9 793.8 1192.9Q800.7 1188.9 804.4'
++    ' 1181.5Q808.1 1174.1 808.1 1164.2Q808.1 1156.8 806.0 1150.8Q803.9 11'
++    '44.9 799.9 1140.6Q795.9 1136.3 790.2 1134.0Q784.6 1131.8 777.6 1131.'
++    '8Q768.1 1131.8 761.3 1135.7Q754.4 1139.7 750.7 1147.0Q747.0 1154.3 7'
++    '47.0 1164.2Q747.0 1171.7 749.1 1177.8Q751.2 1183.8 755.2 1188.1Q759.'
++    '2 1192.4 764.9 1194.7Q770.5 1196.9 777.6 1196.9Z';
++
++const startCoverCuts =
++    '';
++
++const startCoverMaker =
++    'M328.2 1263.6V1245.3H331.2L338.4 1256.5H336.9L344.1 1245.3H347.0V126'
++    '3.6H343.0V1252.2L343.7 1252.3L339.0 1259.7H336.3L331.6 1252.3L332.3 '
++    '1252.2V1263.6ZM366.0 1263.6 373.3 1245.3H376.9L384.1 1263.6H379.8L37'
++    '4.3 1248.4H375.8L370.2 1263.6ZM370.1 1260.3V1257.0H380.1V1260.3ZM403'
++    '.1 1263.6V1245.3H407.2V1263.6ZM427.5 1263.6V1245.3H430.4L431.6 1248.'
++    '9V1263.6ZM440.2 1263.6 429.4 1249.8 430.4 1245.3 441.2 1259.1ZM440.2'
++    ' 1263.6 439.1 1260.0V1245.3H443.2V1263.6ZM463.5 1263.6V1245.3H467.6V'
++    '1263.6ZM466.7 1263.6V1260.0H475.7V1263.6ZM494.9 1263.6V1245.3H499.0V'
++    '1263.6ZM519.3 1263.6V1245.3H522.2L523.4 1248.9V1263.6ZM532.0 1263.6 '
++    '521.2 1249.8 522.2 1245.3 533.0 1259.1ZM532.0 1263.6 530.9 1260.0V12'
++    '45.3H535.0V1263.6ZM555.3 1263.6V1245.3H559.4V1263.6ZM558.4 1263.6V12'
++    '60.1H568.5V1263.6ZM558.4 1256.0V1252.5H567.6V1256.0ZM558.4 1248.8V12'
++    '45.3H568.4V1248.8ZM609.8 1263.6V1245.3H613.9V1263.6ZM613.0 1263.6V12'
++    '60.0H622.1V1263.6ZM641.2 1263.6V1245.3H645.3V1263.6ZM665.6 1263.6V12'
++    '45.3H668.5L669.7 1248.9V1263.6ZM678.3 1263.6 667.5 1249.8 668.5 1245'
++    '.3 679.3 1259.1ZM678.3 1263.6 677.2 1260.0V1245.3H681.3V1263.6ZM709.'
++    '0 1263.9Q706.8 1263.9 705.0 1262.9Q703.3 1262.0 702.3 1260.3Q701.4 1'
++    '258.6 701.4 1256.4V1245.3H705.4V1256.6Q705.4 1257.7 705.9 1258.5Q706'
++    '.4 1259.3 707.2 1259.8Q708.0 1260.2 709.0 1260.2Q710.0 1260.2 710.8 '
++    '1259.8Q711.6 1259.3 712.1 1258.5Q712.5 1257.7 712.5 1256.7V1245.3H71'
++    '6.6V1256.4Q716.6 1258.6 715.7 1260.3Q714.7 1262.0 713.0 1262.9Q711.3'
++    ' 1263.9 709.0 1263.9ZM748.3 1263.6 743.2 1255.4H742.7L735.6 1245.3H7'
++    '40.5L745.6 1253.0H746.0L753.1 1263.6ZM735.3 1263.6 742.1 1253.8 745.'
++    '2 1255.6 740.0 1263.6ZM746.2 1255.0 743.1 1253.2 748.1 1245.3H752.8Z';
+diff --git a/plugins/denial_desktop/lib/src/features/mobile/start_cover_painter.dart b/plugins/denial_desktop/lib/src/features/mobile/start_cover_painter.dart
+new file mode 100644
+index 0000000..023ee4a
+--- /dev/null
++++ b/plugins/denial_desktop/lib/src/features/mobile/start_cover_painter.dart
+@@ -0,0 +1,492 @@
++import 'dart:math' as math;
++import 'dart:typed_data';
++import 'dart:ui' as ui;
++
++import 'package:flutter/foundation.dart' show ValueListenable;
++import 'package:flutter/widgets.dart';
++
++import 'start_cover_letters.dart';
++
++const double _wide = 1080;
++const double _cx = 540;
++const double _cy = 1110;
++const double _half = 372;
++const _ground = Color(0xFF181818);
++const _ink = Color(0xFFF0F0F0);
++const _yellow = Color(0xFFFFF300);
++
++/// Height of the land the map shows.
++double _land(double px, double py, double t) {
++  final x = px / 240, y = py / 240;
++  final a =
++      x +
++      .55 * math.sin(1.3 * y + .35 * t) +
++      .25 * math.sin(2.9 * x - .5 * t + 1);
++  final b = y + .5 * math.sin(1.1 * x - .28 * t + 2);
++  return .55 * math.sin(1.25 * a + .4 * math.sin(b)) +
++      .45 * math.sin(1.7 * b - .22 * t) +
++      .28 * math.sin(2.3 * a + 1.9 * b + .3 * t) +
++      .12 * math.sin(5.1 * a - 3.3 * b);
++}
++
++/// The map's lines, where `height` passes a whole number, as pairs of points,
++/// worked out on squares of `cell`; `keep` says which group a square's lines
++/// go to, or null for none.
++List<Float32List> _mapLines({
++  required Rect area,
++  required double cell,
++  required int groups,
++  required double Function(double x, double y) height,
++  required int? Function(double x, double y) keep,
++}) {
++  final columns = (area.width / cell).ceil() + 1;
++  final rows = (area.height / cell).ceil() + 1;
++  final heights = Float64List(columns * rows);
++  for (var j = 0; j < rows; j++) {
++    for (var i = 0; i < columns; i++) {
++      heights[j * columns + i] = height(
++        area.left + i * cell,
++        area.top + j * cell,
++      );
++    }
++  }
++  final found = List.generate(groups, (_) => <double>[]);
++  final cut = Float64List(8);
++  for (var j = 0; j < rows - 1; j++) {
++    for (var i = 0; i < columns - 1; i++) {
++      final x = area.left + i * cell, y = area.top + j * cell;
++      final group = keep(x + cell / 2, y + cell / 2);
++      if (group == null) continue;
++      final a = heights[j * columns + i], b = heights[j * columns + i + 1];
++      final d = heights[(j + 1) * columns + i];
++      final c = heights[(j + 1) * columns + i + 1];
++      final low = math.min(math.min(a, b), math.min(c, d));
++      final high = math.max(math.max(a, b), math.max(c, d));
++      for (var level = low.ceil(); level <= high; level++) {
++        var n = 0;
++        void edge(double p, double q, double x0, double y0, double x1, double y1) {
++          if ((p < level) == (q < level)) return;
++          final k = (level - p) / (q - p);
++          cut[n++] = x0 + (x1 - x0) * k;
++          cut[n++] = y0 + (y1 - y0) * k;
++        }
++
++        edge(a, b, x, y, x + cell, y);
++        edge(b, c, x + cell, y, x + cell, y + cell);
++        edge(c, d, x + cell, y + cell, x, y + cell);
++        edge(d, a, x, y + cell, x, y);
++        for (var k = 0; k + 3 < n; k += 4) {
++          found[group].addAll([cut[k], cut[k + 1], cut[k + 2], cut[k + 3]]);
++        }
++      }
++    }
++  }
++  return [for (final group in found) Float32List.fromList(group)];
++}
++
++/// The corners of a triangle standing on its tip: left, right, tip.
++List<Offset> _triangle(double r, double cy) {
++  final h = r * math.sqrt(3);
++  return [
++    Offset(_cx - r, cy - h * .42),
++    Offset(_cx + r, cy - h * .42),
++    Offset(_cx, cy + h * .58),
++  ];
++}
++
++/// An outline of moves, lines and curves as `outlines.py` writes it.
++Path _outline(String data) {
++  final path = Path()..fillType = PathFillType.nonZero;
++  var x = 0.0, y = 0.0;
++  for (final part in RegExp(r'([MLHVQZ])([^MLHVQZ]*)').allMatches(data)) {
++    final n = [
++      for (final number in RegExp(r'-?\d+(\.\d+)?').allMatches(part[2]!))
++        double.parse(number[0]!),
++    ];
++    switch (part[1]) {
++      case 'H':
++        path.lineTo(x = n[0], y);
++      case 'V':
++        path.lineTo(x, y = n[0]);
++      case 'M':
++        path.moveTo(x = n[0], y = n[1]);
++        for (var i = 2; i + 1 < n.length; i += 2) {
++          path.lineTo(x = n[i], y = n[i + 1]);
++        }
++      case 'L':
++        for (var i = 0; i + 1 < n.length; i += 2) {
++          path.lineTo(x = n[i], y = n[i + 1]);
++        }
++      case 'Q':
++        for (var i = 0; i + 3 < n.length; i += 4) {
++          path.quadraticBezierTo(n[i], n[i + 1], x = n[i + 2], y = n[i + 3]);
++        }
++      case 'Z':
++        path.close();
++    }
++  }
++  return path;
++}
++
++/// What the opening is made of, drawn once: enlarging pictures costs the
++/// graphics chip next to nothing, drawing the shell anew each time a lot.
++class StartCoverPictures {
++  StartCoverPictures({
++    required this.shell,
++    required this.inside,
++  });
++
++  /// The finished shell.
++  final ui.Image shell;
++
++  /// The map in the triangle.
++  final ui.Image inside;
++
++  void dispose() {
++    shell.dispose();
++    inside.dispose();
++  }
++}
++
++/// The phone's start animation as `bootanim.c` draws it: shapes, sizes and
++/// speeds are the same, in pixels of a 1080 wide screen, so the shell can
++/// carry it on where the start left it.
++class StartCoverPainter extends CustomPainter {
++  StartCoverPainter({
++    required this.clock,
++    required this.opening,
++    required this.behind,
++    required this.pictures,
++  }) : super(repaint: clock);
++
++  /// Seconds since the animation began.
++  final ValueListenable<double> clock;
++
++  /// Seconds since the triangle became a window onto the shell; negative
++  /// before.
++  final double Function() opening;
++
++  /// The ground with its faint map, which stands still; drawn line by line
++  /// until its picture is there.
++  final ui.Image? Function() behind;
++
++  /// Ready before the opening begins.
++  final StartCoverPictures? Function() pictures;
++
++  /// How long it takes from the first glimpse to the whole screen.
++  static const double openingLength = 1.35;
++
++  /// How small the shell stands in the triangle at first: just large enough
++  /// to fill it.
++  static const double _small = .62;
++
++  /// The last enlargement of the picture: the triangle's inside then reaches
++  /// past every corner of the screen.
++  static const double _near = 10;
++
++  /// How far the view has moved in, from 0 to 1.
++  static double _zoom(double opened) {
++    final k = ((opened - .3) / (openingLength - .3)).clamp(0.0, 1.0);
++    return k * k * (3 - 2 * k);
++  }
++
++  /// The size of the shell under the cover, `opened` seconds in. It grows
++  /// ahead of the triangle, so that it fills it all the way.
++  static double _shellScale(double opened) {
++    final ahead = (_zoom(opened) * math.log(_near) / .55).clamp(0.0, 1.0);
++    return _small + (1 - _small) * math.sin(ahead * math.pi / 2);
++  }
++
++  static final List<Offset> _inner = _triangle(_half * .86, _cy);
++  static final Offset _middle = (_inner[0] + _inner[1] + _inner[2]) / 3;
++
++  static final Path _name = Path.combine(
++    PathOperation.difference,
++    _outline(startCoverName),
++    _outline(startCoverCuts),
++  );
++  static final Path _maker = _outline(startCoverMaker);
++  static final List<Offset> _outer = _triangle(_half * 1.1, _cy + 8);
++
++  /// The inner triangle without the band the name stands in.
++  static final Path _window = () {
++    return Path.combine(
++      PathOperation.difference,
++      Path()..addPolygon(_inner, true),
++      Path()..addRect(const Rect.fromLTRB(0, _cy - 32, _wide, _cy + 172)),
++    );
++  }();
++
++  /// The faint map behind everything, stronger toward the edges.
++  static const int _shades = 6;
++  static List<Float32List>? _far;
++  static double _farHeight = 0;
++
++  static List<Float32List> _behind(double tall) {
++    final kept = _far;
++    if (kept != null && _farHeight == tall) return kept;
++    _farHeight = tall;
++    return _far = _mapLines(
++      area: Rect.fromLTWH(0, 0, _wide, tall),
++      cell: 20,
++      groups: _shades,
++      height: (x, y) => 4.5 * _land(x * .8 + 800, y * .8, 3),
++      keep: (x, y) {
++        final dx = (x - _cx) / _wide, dy = (y - _cy) / tall;
++        final far = (math.sqrt(dx * dx + dy * dy) * 2.2 - .35).clamp(0.0, 1.0);
++        return far <= 0 ? null : math.min(_shades - 1, (far * _shades).floor());
++      },
++    );
++  }
++
++  @override
++  void paint(Canvas canvas, Size size) {
++    final t = clock.value;
++    final scale = size.width / _wide;
++    final tall = size.height / scale;
++    final page = Rect.fromLTWH(0, 0, _wide, tall);
++    canvas.save();
++    canvas.scale(scale);
++
++    void draw(ui.Image image, Rect to, Paint paint) => canvas.drawImageRect(
++      image,
++      Offset.zero & Size(image.width.toDouble(), image.height.toDouble()),
++      to,
++      paint,
++    );
++    final picture = Paint()..filterQuality = FilterQuality.low;
++    void ground() {
++      final ready = behind();
++      if (ready == null) {
++        _behindMap(canvas, tall);
++      } else {
++        draw(ready, page, picture);
++      }
++    }
++
++    final opened = opening();
++    final ready = pictures();
++    if (opened < 0 || ready == null) {
++      ground();
++      _insideMap(canvas, t);
++      _frame(canvas, t);
++      _bar(canvas, t, tall);
++      _lettering(canvas, 1);
++      canvas.restore();
++      return;
++    }
++
++    // The map in the triangle clears and shows the shell; then the view
++    // moves in through it until the shell is all there is.
++    final clear = (opened / .3).clamp(0.0, 1.0);
++    final near = math.pow(_near, _zoom(opened)).toDouble();
++    void toward(double k) {
++      canvas.translate(_middle.dx, _middle.dy);
++      canvas.scale(k);
++      canvas.translate(-_middle.dx, -_middle.dy);
++    }
++
++    canvas.save();
++    toward(near);
++    ground();
++    _frame(canvas, t);
++    _bar(canvas, t, tall);
++    canvas.restore();
++
++    final window = Path()
++      ..addPolygon([
++        for (final corner in _inner) _middle + (corner - _middle) * near,
++      ], true);
++    canvas.save();
++    canvas.clipPath(window);
++    canvas.save();
++    toward(_shellScale(opened));
++    draw(ready.shell, page, picture);
++    canvas.restore();
++    if (clear < 1) {
++      draw(
++        ready.inside,
++        _insideArea,
++        Paint()
++          ..filterQuality = FilterQuality.low
++          ..color = Color.fromRGBO(0, 0, 0, 1 - clear),
++      );
++    }
++    canvas.restore();
++    canvas.drawPath(
++      window,
++      Paint()
++        ..style = PaintingStyle.stroke
++        ..strokeWidth = 12 * near
++        ..color = _yellow.withValues(alpha: clear),
++    );
++    final letters = 1 - ((opened - .3) / .3).clamp(0.0, 1.0);
++    if (letters > 0) {
++      toward(near);
++      _lettering(canvas, letters);
++    }
++    canvas.restore();
++  }
++
++  static const Rect _insideArea = Rect.fromLTRB(216, 836, 864, 1440);
++
++  static Future<ui.Image> _picture(
++    Rect area,
++    double scale,
++    void Function(Canvas canvas) draw,
++  ) {
++    final recorder = ui.PictureRecorder();
++    final canvas = Canvas(recorder)
++      ..scale(scale)
++      ..translate(-area.left, -area.top);
++    draw(canvas);
++    return recorder.endRecording().toImage(
++      (area.width * scale).round(),
++      (area.height * scale).round(),
++    );
++  }
++
++  /// The picture for [behind], on a screen of this size.
++  static Future<ui.Image> prepareBehind(Size size, double density) {
++    final tall = size.height / size.width * _wide;
++    return _picture(
++      Rect.fromLTWH(0, 0, _wide, tall),
++      size.width / _wide * density,
++      (canvas) => _behindMap(canvas, tall),
++    );
++  }
++
++  /// Everything the opening needs, `shell` being the picture of the screen.
++  static Future<StartCoverPictures> prepare(
++    ui.Image shell,
++    double t,
++    Size size,
++    double density,
++  ) async => StartCoverPictures(
++    shell: shell,
++    inside: await _picture(
++      _insideArea,
++      size.width / _wide * density,
++      (canvas) => _insideMap(canvas, t),
++    ),
++  );
++
++  void _lettering(Canvas canvas, double shown) {
++    // The notches are cut out of the name: the shell may be behind it.
++    canvas.drawPath(_name, Paint()..color = _ink.withValues(alpha: shown));
++    canvas.drawPath(
++      _maker,
++      Paint()..color = _ink.withValues(alpha: .85 * shown),
++    );
++  }
++
++  static void _behindMap(Canvas canvas, double tall) {
++    canvas.drawRect(
++      Rect.fromLTWH(0, 0, _wide, tall),
++      Paint()..color = _ground,
++    );
++
++    final behind = _behind(tall);
++    for (var shade = 0; shade < _shades; shade++) {
++      canvas.drawRawPoints(
++        ui.PointMode.lines,
++        behind[shade],
++        Paint()
++          ..strokeWidth = 2
++          ..color = _ink.withValues(alpha: .13 * (shade + .5) / _shades),
++      );
++    }
++
++  }
++
++  /// The map inside the triangle, moving.
++  static void _insideMap(Canvas canvas, double t) {
++    canvas.save();
++    canvas.clipPath(_window);
++    canvas.drawRect(
++      const Rect.fromLTWH(108, 752, 864, 864),
++      Paint()..color = _ink.withValues(alpha: .97),
++    );
++    final lines = _mapLines(
++      area: _insideArea,
++      cell: 12,
++      groups: 1,
++      height: (x, y) => 5.2 * _land(x, y, t * 1.15),
++      keep: (x, y) => y > _cy - 20 && y < _cy + 160 ? null : 0,
++    );
++    canvas.drawRawPoints(
++      ui.PointMode.lines,
++      lines.single,
++      Paint()
++        ..strokeWidth = 3.8
++        ..strokeCap = StrokeCap.round
++        ..color = _ground,
++    );
++    canvas.restore();
++  }
++
++  /// The bar shows that it is working, not how far it is.
++  void _bar(Canvas canvas, double t, double tall) {
++    const cells = 22;
++    final position = (t * 13) % (cells + 7);
++    final base = Color.lerp(_ground, _ink, .22)!;
++    for (var i = 0; i < cells; i++) {
++      final lit = position >= i
++          ? (1 - (position - i) / 6).clamp(0.0, 1.0)
++          : 0.0;
++      canvas.drawRect(
++        Rect.fromLTWH(_cx - cells * 11 + i * 22, tall - 300, 14, 8),
++        Paint()..color = Color.lerp(base, _yellow, lit)!,
++      );
++    }
++  }
++
++  /// The frame around the triangle, with gaps wandering along it and a small
++  /// arrow at each corner; both leave the name's band free.
++  void _frame(Canvas canvas, double t) {
++    final pen = Paint()
++      ..style = PaintingStyle.stroke
++      ..strokeWidth = 3.4
++      ..color = _ink;
++    canvas.save();
++    canvas.clipRect(
++      const Rect.fromLTRB(0, _cy - 32, _wide, _cy + 172),
++      clipOp: ui.ClipOp.difference,
++    );
++    for (var i = 0; i < 3; i++) {
++      final from = _outer[i], to = _outer[(i + 1) % 3];
++      final gap = (t * .11 + i * .37) % 1.3 - .15;
++      void piece(double a, double b) {
++        final start = math.max(a, .03), end = math.min(b, .97);
++        if (end > start) {
++          canvas.drawLine(
++            Offset.lerp(from, to, start)!,
++            Offset.lerp(from, to, end)!,
++            pen,
++          );
++        }
++      }
++
++      piece(0, gap);
++      piece(gap + .09, gap + .13);
++      piece(gap + .16, 1);
++      final corner = _outer[i];
++      final down = i < 2 ? 17.6 : -17.6;
++      canvas.drawPath(
++        Path()
++          ..moveTo(corner.dx - 12.1, corner.dy - 2.2)
++          ..lineTo(corner.dx, corner.dy + down)
++          ..lineTo(corner.dx + 12.1, corner.dy - 2.2),
++        pen,
++      );
++    }
++    canvas.restore();
++  }
++
++  @override
++  bool shouldRepaint(StartCoverPainter old) => 
++      old.clock != clock ||
++      old.opening != opening ||
++      old.behind != behind ||
++      old.pictures != pictures;
++}
+diff --git a/plugins/denial_desktop/lib/src/launcher/home_pager.dart b/plugins/denial_desktop/lib/src/launcher/home_pager.dart
+index 7ef05f8..cf1d60a 100644
+--- a/plugins/denial_desktop/lib/src/launcher/home_pager.dart
++++ b/plugins/denial_desktop/lib/src/launcher/home_pager.dart
+@@ -140,11 +140,10 @@ class _HomePagerState extends State<HomePager> {
+             : HomeGridLayout.pageCount(slots, geometry.pageSize, widget.pages);
+         final Widget content;
+         if (slots == null) {
+-          content = HomeEmptyState(
+-            label: widget.hasError
+-                ? context.l10n.commonError
+-                : context.l10n.commonLoading,
+-          );
++          content = widget.hasError
++              ? HomeEmptyState(label: context.l10n.commonError)
++              // The start cover (StartCover) is up while the grid loads.
++              : const SizedBox.shrink();
+         } else {
+           final pager = NotificationListener<ScrollNotification>(
+             onNotification: (notification) {
 diff --git a/plugins/denial_desktop/lib/src/state/osk_shape.dart b/plugins/denial_desktop/lib/src/state/osk_shape.dart
 index b0089f7..9ed3dd5 100644
 --- a/plugins/denial_desktop/lib/src/state/osk_shape.dart

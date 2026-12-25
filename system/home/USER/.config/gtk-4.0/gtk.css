@@ -1,0 +1,3 @@
+/* Effects that cost the phone's graphics chip most of its time in GTK 4 apps (measured in Software: 53 -> 21 ms a picture). */
+* { box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; filter: none; }
+undershoot, overshoot { background: none; box-shadow: none; }

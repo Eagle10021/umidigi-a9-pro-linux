@@ -1,10 +1,12 @@
 #!/bin/bash
 # Builds the start animation and the small start-up systems. NAME is what the phone shows while starting: pack.sh NAME [LINE BELOW]
-# FONT is the font file of Outfit (https://github.com/Outfitio/Outfit-Fonts, OFL). Needs docker, python3 with numpy and Pillow.
+# FONT is the font file of Outfit (https://github.com/Outfitio/Outfit-Fonts, OFL). Needs docker, python3 with numpy, Pillow and fontTools.
 set -e; cd "$(dirname "$0")/.."; mkdir -p out
 name=${1:?give the name to show, such as "A9 PRO"}
 case $name in *[!A-Za-z0-9\ -]*) echo "letters, numbers, spaces and dashes only"; exit 1;; esac
 python3 boot/animation/masks.py "${FONT:?FONT=/path/to/Outfit.ttf}" boot/animation/letters.h "$@"
+# The same lettering for the shell, which carries the animation on (docs/denial.md). Needs fontTools.
+python3 boot/animation/outlines.py "$FONT" out/start_cover_letters.dart "$@"
 docker image inspect a9-boot >/dev/null 2>&1 || docker build -t a9-boot -f tools/Dockerfile.boot tools
 docker image inspect a9-kernel >/dev/null 2>&1 || docker build -t a9-kernel -f tools/Dockerfile tools
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/w" a9-kernel aarch64-linux-gnu-gcc -O3 -ffast-math -static -s -pthread -Wall -o /w/out/bootanim /w/boot/bootanim.c -lm

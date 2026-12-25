@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Start animation, inspired by the interface of Arknights: Endfield, drawn on the bare screen until Denial takes over: a triangle of
- * flowing map lines, its frame, the name behind a yellow block, and at the end the triangle opens over the whole screen.
+ * flowing map lines, its frame, the name behind a yellow block. Denial's shell carries the picture on (start_cover.dart) and
+ * opens the triangle onto its home screen; a shell that does not say so ("start-cover") gets the opening from here.
  * "bootanim FILE FPS SECONDS" writes raw pictures (XRGB, 1080 x 2340) into a file instead, "bootanim time" measures.
  */
 #include <dirent.h>
@@ -374,6 +375,24 @@ static void bootloader_text_off(void)
 	close(f);
 }
 
+/* The shell of the user (1000) draws the same picture now; seen through process 1, whose root is the full system's */
+static int shell_draws(void) { return !faccessat(proc_dir, "1/root/run/user/1000/start-cover", F_OK, 0); }
+
+/* When the animation began, for the shell to carry it on: seconds of the system's clock */
+static void tell_start(int dev, float ago)
+{
+	struct timespec n;
+	char b[40];
+	int f = openat(dev, "start-animation", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+	if (f < 0)
+		return;
+	clock_gettime(CLOCK_MONOTONIC, &n);
+	if (write(f, b, snprintf(b, sizeof(b), "%.3f\n", n.tv_sec + n.tv_nsec / 1e9 - ago)) < 0)
+		perror("start-animation");
+	close(f);
+}
+
 static volatile sig_atomic_t stop;
 static void quit(int s) { stop = 1; }
 
@@ -402,8 +421,8 @@ int main(int argc, char **argv)
 {
 	struct fb_var_screeninfo v;
 	struct fb_fix_screeninfo x;
-	float gone = 0, look = 0, late;
-	int fb, tty, mode, wipe = 1;
+	float gone = 0, look = 0, late, seen = 0;
+	int fb, tty, mode, dev, wipe = 1;
 	uint32_t *screen;
 
 	if (argc == 2)
@@ -421,6 +440,7 @@ int main(int argc, char **argv)
 	}
 
 	proc_dir = open("/proc", O_RDONLY | O_DIRECTORY);
+	dev = open("/dev", O_RDONLY | O_DIRECTORY);
 	for (int i = 0; (fb = open("/dev/fb0", O_RDWR)) < 0; i++) {
 		if (i > 100)
 			return 1;
@@ -436,6 +456,7 @@ int main(int argc, char **argv)
 	prepare();
 	bootloader_text_off();
 	late = now();			/* the animation begins when everything is ready */
+	tell_start(dev, 0);
 	while (!stop) {
 		float t = now() - late;
 		struct part p;
@@ -454,11 +475,13 @@ int main(int argc, char **argv)
 		for (int y = BAR_Y; p.h < H && y < BAR_Y + 8; y++)
 			memcpy(screen + y * (x.line_length / 4) + (int)CX - CELLS * 11, page + y * W + (int)CX - CELLS * 11, CELLS * 22 * 4);
 		if (t > look) {
-			look = t + .25f;
+			look = t + (gone ? .05f : .25f);
 			if (!gone && denial_runs())
-				gone = t + 1.5f;	/* it needs a moment for its first picture */
+				gone = t + 9;	/* a shell that never says it draws */
+			if (gone && !seen && shell_draws())
+				seen = t + .3f;		/* its picture is on the screen by then */
 		}
-		if ((gone && t > gone) || t > 90)
+		if ((gone && t > gone) || (seen && t > seen) || t > 90)
 			break;
 		usleep(3000);
 	}

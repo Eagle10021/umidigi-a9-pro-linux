@@ -1,0 +1,11 @@
+#!/bin/sh
+# Compressed memory as swap: rarely used apps shrink to about a third in there instead of being closed.
+z=/dev/zram0
+grep -q "^$z " /proc/swaps && exit 0
+modprobe zram 2>/dev/null
+[ -b $z ] || exit 1
+echo 1 >/sys/block/zram0/reset
+echo lzo-rle >/sys/block/zram0/comp_algorithm
+echo 1536M >/sys/block/zram0/disksize
+echo 640M >/sys/block/zram0/mem_limit      # what it may take of the real memory
+mkswap $z >/dev/null && swapon -p 100 $z

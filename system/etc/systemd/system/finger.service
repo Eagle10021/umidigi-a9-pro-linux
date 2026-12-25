@@ -1,0 +1,11 @@
+[Unit]
+Description=Touches of the fingerprint sensor
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/a9/finger/touch.py
+Restart=on-failure
+RestartSec=10
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

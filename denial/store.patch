@@ -1,0 +1,692 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index ef3527a..fb46c15 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -4,7 +4,7 @@ members = ["apps/*", "libraries/*"]
+ # Settings, the Polkit agent and the plugin manager are a workspace of their
+ # own, with its own lock: Denial builds them for every distribution from this
+ # repository and gpui alone, and Camera needs Phonewave beside them.
+-exclude = ["apps/settings", "apps/polkit", "libraries/denial-plugins"]
++exclude = ["apps/packages", "apps/settings", "apps/polkit", "libraries/denial-plugins"]
+ 
+ [workspace.package]
+ license = "GPL-3.0-or-later"
+diff --git a/apps/packages/Cargo.toml b/apps/packages/Cargo.toml
+index 1b79b0d..6271156 100644
+--- a/apps/packages/Cargo.toml
++++ b/apps/packages/Cargo.toml
+@@ -2,8 +2,8 @@
+ name = "packages"
+ version = "0.1.0"
+ edition = "2024"
+-license.workspace = true
+-publish.workspace = true
++license = "GPL-3.0-or-later"
++publish = false
+ 
+ [dependencies]
+ async-channel = "2.5"
+@@ -23,3 +23,11 @@ zbus = "5.19"
+ # apps/messages/Cargo.toml for what it carries beyond upstream GPUI.
+ gpui = { path = "../../../gpui/crates/gpui" }
+ gpui_platform = { path = "../../../gpui/crates/gpui_platform", features = ["wayland"] }
++
++# A workspace of its own, as Settings is: the other apps' needs Phonewave.
++[workspace]
++
++[profile.release]
++lto = "thin"
++strip = true
++codegen-units = 1
+diff --git a/apps/packages/src/catalog.rs b/apps/packages/src/catalog.rs
+index ab2858e..481ee16 100644
+--- a/apps/packages/src/catalog.rs
++++ b/apps/packages/src/catalog.rs
+@@ -24,7 +24,11 @@ const ROOTS: [&str; 2] = ["/usr/share/swcatalog", "/usr/share/app-info"];
+ /// The icon size taken, in pixels, then the others in order.
+ const ICON_SIZES: [&str; 3] = ["128x128", "64x64", "48x48"];
+ /// Bumped when what the cache keeps changes.
+-const CACHE_VERSION: u32 = 3;
++const CACHE_VERSION: u32 = 4;
++/// Where Flatpak keeps its remotes' catalogs, under the user's data folder.
++const FLATPAK: &str = "flatpak/appstream";
++/// The widest an app may need to be, in points, to fit a phone held upright.
++const PHONE: u32 = 400;
+ /// Markup inside a description's paragraphs.
+ const INLINE: [&[u8]; 2] = [b"em", b"code"];
+ 
+@@ -43,6 +47,8 @@ pub struct App {
+     /// The app's own color for a dark backdrop, as `0xRRGGBB`: its
+     /// primary branding color for the dark scheme, else the one it has.
+     pub brand: Option<u32>,
++    /// The app says it fits a phone held upright.
++    pub phone: bool,
+ }
+ 
+ #[derive(Default)]
+@@ -167,7 +173,11 @@ impl Catalog {
+                 Some((rank, app))
+             })
+             .collect();
+-        hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
++        hits.sort_by(|a, b| {
++            (a.0, !a.1.phone)
++                .cmp(&(b.0, !b.1.phone))
++                .then_with(|| a.1.name.cmp(&b.1.name))
++        });
+         let mut seen = std::collections::HashSet::new();
+         hits.into_iter()
+             .filter(|(_, app)| seen.insert(app.package.clone()))
+@@ -186,10 +196,32 @@ fn catalog_files() -> Vec<PathBuf> {
+             name.ends_with(".xml.gz") || name.ends_with(".xml")
+         })
+         .collect();
++    files.extend(flatpak_files());
+     files.sort();
+     files
+ }
+ 
++/// Each Flatpak remote's catalog, as `REMOTE/ARCH/active/appstream.xml.gz`.
++fn flatpak_files() -> Vec<PathBuf> {
++    let data = std::env::var_os("XDG_DATA_HOME")
++        .map(PathBuf::from)
++        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
++    let Some(data) = data else {
++        return Vec::new();
++    };
++    let inside = |dir: PathBuf| -> Vec<PathBuf> {
++        fs::read_dir(dir)
++            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
++            .unwrap_or_default()
++    };
++    inside(data.join(FLATPAK))
++        .into_iter()
++        .flat_map(inside)
++        .map(|arch| arch.join("active/appstream.xml.gz"))
++        .filter(|file| file.exists())
++        .collect()
++}
++
+ fn stamp(file: &Path) -> u64 {
+     fs::metadata(file)
+         .and_then(|metadata| metadata.modified())
+@@ -232,9 +264,11 @@ fn read_file(path: &Path, language: &str) -> Vec<App> {
+     let Ok(file) = File::open(path) else {
+         return Vec::new();
+     };
+-    let root = path
+-        .parent()
+-        .and_then(Path::parent)
++    // Flatpak keeps the icons beside the catalog, not a folder up.
++    let folder = path.parent();
++    let beside = folder.filter(|folder| folder.join("icons").is_dir());
++    let root = beside
++        .or_else(|| folder.and_then(Path::parent))
+         .unwrap_or(Path::new("/"))
+         .to_path_buf();
+     if path.extension().is_some_and(|extension| extension == "gz") {
+@@ -263,6 +297,11 @@ struct Reading {
+     brand_other: Option<u32>,
+ }
+ 
++/// The package a Flatpak bundle, as `app/ID/ARCH/BRANCH`, is.
++fn bundle_app(bundle: &str) -> Option<&str> {
++    bundle.strip_prefix("app/")?.split('/').next()
++}
++
+ /// Reads a collection: `desktop-application` and `console-application`
+ /// components that name their package.
+ fn read<R: std::io::BufRead>(source: R, root: &Path, language: &str) -> Vec<App> {
+@@ -279,6 +318,8 @@ fn read<R: std::io::BufRead>(source: R, root: &Path, language: &str) -> Vec<App>
+     let mut icon_attrs: (String, String) = (String::new(), String::new());
+     // A branding color's type and scheme.
+     let mut color_attrs: (String, String) = (String::new(), String::new());
++    // How a display length compares; "ge" when it does not say.
++    let mut compare = String::new();
+     loop {
+         buf.clear();
+         let event = match reader.read_event_into(&mut buf) {
+@@ -304,6 +345,9 @@ fn read<R: std::io::BufRead>(source: R, root: &Path, language: &str) -> Vec<App>
+                         path.clear();
+                         continue;
+                     }
++                    b"display_length" => {
++                        compare = attribute(&start, b"compare").unwrap_or_else(|| "ge".into());
++                    }
+                     b"color" => {
+                         color_attrs = (
+                             attribute(&start, b"type").unwrap_or_default(),
+@@ -377,6 +421,15 @@ fn read<R: std::io::BufRead>(source: R, root: &Path, language: &str) -> Vec<App>
+                 match (name.as_slice(), parent) {
+                     (b"id", None) => reading.app.id = value,
+                     (b"pkgname", None) => reading.app.package = value,
++                    (b"bundle", None) => {
++                        if let Some(id) = bundle_app(&value) {
++                            reading.app.package = id.to_owned();
++                        }
++                    }
++                    (b"display_length", Some(b"requires" | b"recommends" | b"supports")) => {
++                        reading.app.phone |=
++                            compare == "ge" && value.parse().is_ok_and(|width: u32| width <= PHONE);
++                    }
+                     (b"name", None) => {
+                         if lang.is_none() {
+                             reading.english_name = value;
+@@ -461,7 +514,7 @@ fn finish(reading: Reading, root: &Path, language: &str) -> Option<App> {
+         let (_, file) = reading.cached_icons.iter().find(|(s, _)| s == size)?;
+         let path = root
+             .join("icons")
+-            .join(&reading.origin)
++            .join(if reading.origin == "flatpak" { "" } else { &reading.origin })
+             .join(size)
+             .join(file);
+         path.exists().then_some(path)
+@@ -569,6 +622,32 @@ mod tests {
+         fs::remove_dir_all(&root).unwrap();
+     }
+ 
++    #[test]
++    fn flatpak_bundles_are_packages_and_say_what_fits_a_phone() {
++        let sample = r#"<components version="0.8" origin="flatpak">
++  <component type="desktop-application"><id>a.Small.desktop</id><name>Small</name>
++    <requires><display_length compare="ge">360</display_length></requires>
++    <bundle type="flatpak" runtime="r/aarch64/1">app/a.Small/aarch64/stable</bundle></component>
++  <component type="desktop-application"><id>a.Wide</id><name>Wide</name>
++    <requires><display_length>768</display_length></requires>
++    <bundle type="flatpak">app/a.Wide/aarch64/stable</bundle></component>
++  <component type="desktop-application"><id>a.Most</id><name>Most</name>
++    <recommends><display_length compare="le">360</display_length></recommends>
++    <bundle type="flatpak">app/a.Most/aarch64/stable</bundle></component>
++  <component type="runtime"><id>a.Run</id><name>Run</name>
++    <bundle type="flatpak">runtime/a.Run/aarch64/stable</bundle></component>
++</components>"#;
++        let apps = read(sample.as_bytes(), Path::new("/"), "");
++        let seen: Vec<(&str, bool)> = apps
++            .iter()
++            .map(|app| (app.package.as_str(), app.phone))
++            .collect();
++        assert_eq!(
++            seen,
++            vec![("a.Small", true), ("a.Wide", false), ("a.Most", false)]
++        );
++    }
++
+     #[test]
+     fn search_ranks_names_before_keywords() {
+         let app = |package: &str, name: &str, keywords: &[&str]| App {
+diff --git a/apps/packages/src/main.rs b/apps/packages/src/main.rs
+index 87e41eb..30a578e 100644
+--- a/apps/packages/src/main.rs
++++ b/apps/packages/src/main.rs
+@@ -57,7 +57,7 @@ fn main() {
+                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                     window_background: WindowBackgroundAppearance::Transparent,
+                     titlebar: Some(TitlebarOptions {
+-                        title: Some("Packages".into()),
++                        title: Some("Store".into()),
+                         ..Default::default()
+                     }),
+                     app_id: Some(instance::NAME.into()),
+diff --git a/apps/packages/src/packages.rs b/apps/packages/src/packages.rs
+index a5e9a9b..29617a9 100644
+--- a/apps/packages/src/packages.rs
++++ b/apps/packages/src/packages.rs
+@@ -333,7 +333,7 @@ impl Packages {
+     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+         let look = Look::load();
+         let font = gpui::font(look.font_family(&cx.text_system().all_font_names()));
+-        let search = cx.new(|cx| TextInput::new(tr("Search apps and packages"), &look, 1, cx));
++        let search = cx.new(|cx| TextInput::new(tr("Search apps"), &look, 1, cx));
+         let mut subscriptions = vec![cx.observe(&search, |this, _, cx| this.find(cx))];
+         // On a phone Packages reaches the top of the screen: what scrolls
+         // goes under the status bar, and the top group sits below it.
+diff --git a/apps/packages/src/packages/discover.rs b/apps/packages/src/packages/discover.rs
+index a97e95e..df0d530 100644
+--- a/apps/packages/src/packages/discover.rs
++++ b/apps/packages/src/packages/discover.rs
+@@ -59,7 +59,7 @@ impl Packages {
+                         _ => String::new(),
+                     };
+                     Some(
+-                        notice(&self.look, Icon::Alert, tr("Packages cannot start"), text)
++                        notice(&self.look, Icon::Alert, tr("The Store cannot start"), text)
+                             .into_any_element(),
+                     )
+                 }
+diff --git a/apps/packages/src/packages/page.rs b/apps/packages/src/packages/page.rs
+index ddfe89e..00b794d 100644
+--- a/apps/packages/src/packages/page.rs
++++ b/apps/packages/src/packages/page.rs
+@@ -206,7 +206,11 @@ impl Packages {
+                 .gap(px(INSET))
+                 .child(fact(size(bytes), what))
+                 .child(fact(license, tr("License")))
+-                .child(fact(repo, tr("Repository"))),
++                .child(match self.catalog.app(&details.found.name) {
++                    Some(app) if app.phone => fact(tr("Yes").into(), tr("Fits phones")),
++                    Some(_) => fact(tr("Not promised").into(), tr("Fits phones")),
++                    None => fact(repo, tr("Repository")),
++                }),
+         )
+     }
+ 
+diff --git a/apps/packages/src/packages/parts.rs b/apps/packages/src/packages/parts.rs
+index 1255cba..ef4623e 100644
+--- a/apps/packages/src/packages/parts.rs
++++ b/apps/packages/src/packages/parts.rs
+@@ -12,6 +12,7 @@ use gpui::{
+ };
+ 
+ use super::Packages;
++use crate::store;
+ use crate::store::short_version;
+ 
+ pub const ICON: f32 = 22.0;
+@@ -230,7 +231,7 @@ pub fn change_line(look: &Look, change: &Change) -> Div {
+                 } else {
+                     look.palette.foreground
+                 }))
+-                .child(change.name.clone()),
++                .child(store::spoken(&change.name)),
+         )
+         .child(
+             div()
+diff --git a/apps/packages/src/packages/sheet.rs b/apps/packages/src/packages/sheet.rs
+index 167d8ae..56df139 100644
+--- a/apps/packages/src/packages/sheet.rs
++++ b/apps/packages/src/packages/sheet.rs
+@@ -553,7 +553,7 @@ impl Render for Sheet {
+                         div()
+                             .text_size(px(13.))
+                             .text_color(secondary(&look))
+-                            .child(tr("The change finishes even if you close Packages")),
++                            .child(tr("The change finishes even if you close the Store")),
+                     );
+             }
+             State::Done { ok, text, changed } => {
+diff --git a/apps/packages/src/packages/tabs.rs b/apps/packages/src/packages/tabs.rs
+index adc3d29..496181b 100644
+--- a/apps/packages/src/packages/tabs.rs
++++ b/apps/packages/src/packages/tabs.rs
+@@ -44,7 +44,7 @@ impl Packages {
+                     Link::Unavailable(text) => text.clone(),
+                     _ => String::new(),
+                 };
+-                (tr("Packages cannot start").to_owned(), text, None)
++                (tr("The Store cannot start").to_owned(), text, None)
+             }
+             Updates::Checking => (
+                 tr("Updates").to_owned(),
+@@ -210,7 +210,7 @@ impl Packages {
+             if apps + others == 0 {
+                 return match &this.link {
+                     Link::Unavailable(text) => {
+-                        this.notice_item(Icon::Alert, "Packages cannot start", text.clone())
++                        this.notice_item(Icon::Alert, "The Store cannot start", text.clone())
+                     }
+                     _ => this.notice_item(
+                         Icon::Apps,
+diff --git a/apps/packages/src/store.rs b/apps/packages/src/store.rs
+index bdb922c..d7773f5 100644
+--- a/apps/packages/src/store.rs
++++ b/apps/packages/src/store.rs
+@@ -26,35 +26,48 @@ impl ShelfKind {
+     }
+ }
+ 
+-/// Discover's shelves, in order. An app is on the first shelf whose
++/// Discover's shelves, in order, for a phone: Flathub's names. An app is on the first shelf whose
+ /// categories it has.
+ pub const SHELVES: [ShelfKind; 7] = [
+     ShelfKind {
+         title: "Create",
+         color: 0xD4537E,
+         categories: &["Graphics", "2DGraphics", "3DGraphics", "Photography"],
+-        leads: &["krita", "gimp", "inkscape", "blender", "darktable", "pinta"],
++        leads: &[
++            "app.fotema.Fotema",
++            "com.adilhanney.saber",
++            "page.kramo.Sly",
++            "com.boxy_svg.BoxySVG",
++            "io.gitlab.adhami3310.Converter",
++            "com.jeffser.Pigment",
++        ],
+     },
+     ShelfKind {
+         title: "Watch and listen",
+         color: 0xD85A30,
+         categories: &["AudioVideo", "Audio", "Video", "Player"],
+         leads: &[
+-            "vlc",
+-            "mpv",
+-            "celluloid",
+-            "amberol",
+-            "shortwave",
+-            "kdenlive",
+-            "audacity",
+-            "obs-studio",
++            "de.haeckerfelix.Shortwave",
++            "net.newpipe.NewPipe",
++            "io.freetubeapp.FreeTube",
++            "io.bassi.Amberol",
++            "org.gnome.Podcasts",
++            "com.rafaelmardojai.Blanket",
++            "com.github.rafostar.Clapper",
+         ],
+     },
+     ShelfKind {
+         title: "Play",
+         color: 0x639922,
+         categories: &["Game"],
+-        leads: &["supertuxkart", "luanti", "0ad", "xonotic", "endless-sky"],
++        leads: &[
++            "com.shatteredpixel.shatteredpixeldungeon",
++            "org.luanti.luanti",
++            "com.holypangolin.Animatch",
++            "com.adilhanney.ricochlime",
++            "org.gnome.Chess",
++            "org.gnome.TwentyFortyEight",
++        ],
+     },
+     ShelfKind {
+         title: "Talk",
+@@ -67,36 +80,51 @@ pub const SHELVES: [ShelfKind; 7] = [
+             "VideoConference",
+         ],
+         leads: &[
+-            "signal-desktop",
+-            "telegram-desktop",
+-            "fractal",
+-            "thunderbird",
+-            "tuba",
+-            "dino",
++            "org.gnome.Fractal",
++            "im.fluffychat.Fluffychat",
++            "in.cinny.Cinny",
++            "org.gnome.Geary",
++            "de.schmidhuberj.Flare",
++            "im.dino.Dino",
+         ],
+     },
+     ShelfKind {
+         title: "Work",
+         color: 0x7F77DD,
+         categories: &["Office"],
+-        leads: &["libreoffice-fresh", "foliate", "papers", "apostrophe"],
++        leads: &[
++            "com.bilingify.readest",
++            "rocks.koreader.KOReader",
++            "org.gnome.Calendar",
++            "org.gnome.gitlab.somas.Apostrophe",
++            "org.gnome.Contacts",
++            "org.kde.itinerary",
++        ],
+     },
+     ShelfKind {
+         title: "Code",
+         color: 0x1D9E75,
+         categories: &["Development"],
+-        leads: &["code", "godot", "kate", "gnome-builder", "zed"],
++        leads: &[
++            "io.github.avomar.dev-toolbox",
++            "org.gnu.emacs",
++            "io.github.otaxhu.MQTTy",
++            "io.github.tobagin.sonar",
++            "org.gnome.Manuals",
++        ],
+     },
+     ShelfKind {
+         title: "Tools",
+         color: 0xBA7517,
+         categories: &["Utility", "System", "Network"],
+         leads: &[
+-            "keepassxc",
+-            "firefox",
+-            "chromium",
+-            "kitty",
+-            "transmission-gtk",
++            "org.localsend.localsend_app",
++            "com.belmoussaoui.Authenticator",
++            "dev.geopjr.Tuba",
++            "org.gnome.World.Secrets",
++            "io.gitlab.news_flash.NewsFlash",
++            "io.missioncenter.MissionCenter",
++            "com.github.tchx84.Flatseal",
+         ],
+     },
+ ];
+@@ -104,38 +132,38 @@ pub const SHELVES: [ShelfKind; 7] = [
+ /// Apps that can be the pick of the week, one a week in turn; a pick the
+ /// catalog or the repositories lack passes to the next.
+ pub const PICKS: [&str; 16] = [
+-    "foliate",
+-    "krita",
+-    "amberol",
+-    "fractal",
+-    "keepassxc",
+-    "blender",
+-    "shortwave",
+-    "godot",
+-    "tuba",
+-    "inkscape",
+-    "supertuxkart",
+-    "celluloid",
+-    "apostrophe",
+-    "darktable",
+-    "kdenlive",
+-    "thunderbird",
++    "com.bilingify.readest",
++    "com.shatteredpixel.shatteredpixeldungeon",
++    "de.haeckerfelix.Shortwave",
++    "app.fotema.Fotema",
++    "org.gnome.Fractal",
++    "net.newpipe.NewPipe",
++    "com.adilhanney.saber",
++    "dev.geopjr.Tuba",
++    "io.bassi.Amberol",
++    "org.luanti.luanti",
++    "io.gitlab.news_flash.NewsFlash",
++    "com.rafaelmardojai.Blanket",
++    "com.holypangolin.Animatch",
++    "org.gnome.Podcasts",
++    "page.kramo.Sly",
++    "org.kde.itinerary",
+ ];
+ 
+ /// Apps most people want, in the order Discover's Essentials offers them:
+ /// the first few this system lacks.
+ pub const ESSENTIALS: [&str; 11] = [
+-    "firefox",
+-    "signal-desktop",
+-    "vlc",
+-    "keepassxc",
+-    "thunderbird",
+-    "krita",
+-    "telegram-desktop",
+-    "foliate",
+-    "amberol",
+-    "shortwave",
+-    "supertuxkart",
++    "org.localsend.localsend_app",
++    "net.newpipe.NewPipe",
++    "com.bilingify.readest",
++    "com.belmoussaoui.Authenticator",
++    "org.gnome.Fractal",
++    "de.haeckerfelix.Shortwave",
++    "org.gnome.World.Secrets",
++    "com.adilhanney.saber",
++    "com.shatteredpixel.shatteredpixeldungeon",
++    "com.github.tchx84.Flatseal",
++    "org.gnome.Podcasts",
+ ];
+ 
+ /// Apps Essentials shows.
+@@ -201,7 +229,8 @@ pub struct Shelf {
+ /// The shelves the catalog fills, empty ones left out.
+ pub fn shelves(catalog: &Catalog) -> Vec<Shelf> {
+     let mut placed: Vec<Vec<&App>> = SHELVES.iter().map(|_| Vec::new()).collect();
+-    for app in catalog.apps() {
++    // Search finds the rest: on a shelf stands only what fits this screen.
++    for app in catalog.apps().filter(|app| app.phone) {
+         let shelf = SHELVES
+             .iter()
+             .position(|shelf| app.categories.iter().any(|category| shelf.has(category)));
+@@ -312,6 +341,27 @@ pub fn name_of(catalog: &Catalog, package: &str) -> String {
+         .unwrap_or_else(|| package.to_owned())
+ }
+ 
++/// What a package a change brings along is, in words: Flatpak's shared parts
++/// have only long identifiers, and an app's identifier ends in its name.
++pub fn spoken(package: &str) -> String {
++    let what = if package.ends_with(".Locale") {
++        "Translations"
++    } else if package.contains(".Platform.GL") {
++        "Graphics drivers"
++    } else if package.contains(".codecs") || package.contains("ffmpeg") {
++        "Video and sound formats"
++    } else if package.starts_with("org.gnome.Platform") {
++        "GNOME shared base"
++    } else if package.starts_with("org.kde.Platform") {
++        "KDE shared base"
++    } else if package.starts_with("org.freedesktop.Platform") {
++        "Shared base"
++    } else {
++        package.rsplit('.').next().unwrap_or(package)
++    };
++    what.to_owned()
++}
++
+ /// The installed packages split into apps and the rest, each by name.
+ pub fn installed(catalog: &Catalog, installed: &[Found]) -> (Vec<Found>, Vec<Found>) {
+     let (mut apps, mut others): (Vec<Found>, Vec<Found>) = installed
+@@ -394,6 +444,7 @@ mod tests {
+             name: name.into(),
+             categories: categories.iter().map(|c| c.to_string()).collect(),
+             icon: icon.then(|| format!("/icons/{package}.png").into()),
++            phone: true,
+             ..App::default()
+         }
+     }
+@@ -402,9 +453,9 @@ mod tests {
+         Catalog::from_apps(vec![
+             app("zim", "Zim", &["Office"], true),
+             app("abiword", "AbiWord", &["Office"], false),
+-            app("foliate", "Foliate", &["Office"], true),
++            app("com.bilingify.readest", "Foliate", &["Office"], true),
+             app("gimp", "GIMP", &["Graphics", "Office"], true),
+-            app("supertuxkart", "SuperTuxKart", &["Game"], true),
++            app("com.shatteredpixel.shatteredpixeldungeon", "SuperTuxKart", &["Game"], true),
+         ])
+     }
+ 
+@@ -414,28 +465,28 @@ mod tests {
+         let titles: Vec<&str> = shelves.iter().map(|shelf| shelf.title).collect();
+         assert_eq!(titles, ["Create", "Play", "Work"]);
+         // GIMP is on Create only, the first shelf it fits.
+-        assert_eq!(shelves[2].apps, ["foliate", "zim", "abiword"]);
++        assert_eq!(shelves[2].apps, ["com.bilingify.readest", "zim", "abiword"]);
+     }
+ 
+     #[test]
+     fn essentials_offer_what_is_missing_first() {
+         let catalog = Catalog::from_apps(vec![
+-            app("firefox", "Firefox", &["Network"], true),
+-            app("vlc", "VLC", &["Video"], true),
+-            app("krita", "Krita", &["Graphics"], false),
+-            app("foliate", "Foliate", &["Office"], true),
++            app("org.localsend.localsend_app", "Firefox", &["Network"], true),
++            app("net.newpipe.NewPipe", "VLC", &["Video"], true),
++            app("com.adilhanney.saber", "Krita", &["Graphics"], false),
++            app("com.bilingify.readest", "Foliate", &["Office"], true),
+         ]);
+-        let installed = |package: &str| package == "firefox";
++        let installed = |package: &str| package == "org.localsend.localsend_app";
+         assert_eq!(
+             essentials(&catalog, &installed),
+-            ["vlc", "foliate", "firefox"]
++            ["net.newpipe.NewPipe", "com.bilingify.readest", "org.localsend.localsend_app"]
+         );
+     }
+ 
+     #[test]
+     fn featured_shows_what_can_be_installed() {
+-        let listed = parse_featured("# Ours to choose.\n\nzim # notes\ngimp\nabiword\nfoliate\n");
+-        assert_eq!(listed, ["zim", "gimp", "abiword", "foliate"]);
++        let listed = parse_featured("# Ours to choose.\n\nzim # notes\ngimp\nabiword\ncom.bilingify.readest\n");
++        assert_eq!(listed, ["zim", "gimp", "abiword", "com.bilingify.readest"]);
+         let found = |name: &str| Found {
+             name: name.into(),
+             ..Found::default()
+@@ -445,15 +496,24 @@ mod tests {
+             featured(
+                 &catalog(),
+                 &listed,
+-                &[found("foliate"), found("abiword"), found("zim")]
++                &[found("com.bilingify.readest"), found("abiword"), found("zim")]
+             ),
+-            ["zim", "foliate"]
++            ["zim", "com.bilingify.readest"]
+         );
+     }
+ 
++    #[test]
++    fn shared_parts_are_spoken_of_in_words() {
++        assert_eq!(spoken("org.gnome.Platform.Locale"), "Translations");
++        assert_eq!(spoken("org.freedesktop.Platform.GL.default"), "Graphics drivers");
++        assert_eq!(spoken("org.gnome.Platform"), "GNOME shared base");
++        assert_eq!(spoken("org.gnome.Fractal"), "Fractal");
++        assert_eq!(spoken("zim"), "zim");
++    }
++
+     #[test]
+     fn kinds_take_the_narrowest() {
+-        let player = app("vlc", "VLC", &["AudioVideo", "Video", "Player"], true);
++        let player = app("net.newpipe.NewPipe", "VLC", &["AudioVideo", "Video", "Player"], true);
+         assert_eq!(kind_of(&player), Some("Player"));
+         let office = app("zim", "Zim", &["Office"], true);
+         assert_eq!(kind_of(&office), None);
+@@ -462,8 +522,8 @@ mod tests {
+     #[test]
+     fn picks_turn_weekly_and_skip_what_is_missing() {
+         let catalog = catalog();
+-        assert_eq!(picks(&catalog, 0), ["foliate", "supertuxkart"]);
+-        assert_eq!(picks(&catalog, 1), ["supertuxkart", "foliate"]);
++        assert_eq!(picks(&catalog, 0), ["com.bilingify.readest", "com.shatteredpixel.shatteredpixeldungeon"]);
++        assert_eq!(picks(&catalog, 1), ["com.shatteredpixel.shatteredpixeldungeon", "com.bilingify.readest"]);
+     }
+ 
+     #[test]
+@@ -480,7 +540,7 @@ mod tests {
+                 change("zim", "extra"),
+                 change("glibc", "core"),
+                 change("denial", "denial"),
+-                change("foliate", "extra"),
++                change("com.bilingify.readest", "extra"),
+                 change("braun", "denial-phone"),
+                 change("droidloom", "droidloom"),
+             ],
+diff --git a/apps/packages/src/words.rs b/apps/packages/src/words.rs
+index dd910f6..70ae7d2 100644
+--- a/apps/packages/src/words.rs
++++ b/apps/packages/src/words.rs
+@@ -3,9 +3,9 @@
+ 
+ pub static CHINESE: &[(&str, &str)] = &[
+     ("Packages", "软件包"),
+-    ("Search apps and packages", "搜索应用和软件包"),
++    ("Search apps", "搜索应用"),
+     ("The package service is not installed", "软件包服务未安装"),
+-    ("Packages cannot start", "软件包无法启动"),
++    ("The Store cannot start", "软件包无法启动"),
+     ("Searching", "正在搜索"),
+     ("Nothing found", "未找到"),
+     ("No package is called {query}", "没有名为 {query} 的软件包"),
+@@ -139,7 +139,7 @@ pub static CHINESE: &[(&str, &str)] = &[
+     ("Done", "完成"),
+     ("{current} of {total}", "第 {current} 个，共 {total} 个"),
+     (
+-        "The change finishes even if you close Packages",
++        "The change finishes even if you close the Store",
+         "即使关闭软件包，更改也会完成",
+     ),
+     ("{count} packages changed", "已更改 {count} 个软件包"),

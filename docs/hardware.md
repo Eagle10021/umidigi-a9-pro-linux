@@ -12,6 +12,7 @@ MediaTek MT6771 (Helio P60), which is close enough to the MT8183 that much of ma
 | Motion, compass | DA280 at 0x26, MMC5603 at 0x30 | da280, mmc5633 |
 | Thermometer | FM78100 at 0x44 | `thermometer`, talks to it directly |
 | Wi-Fi, Bluetooth, FM | MT6631 | MediaTek's driver, moved to 7.3 |
+| Fingerprint sensor | Sunwave 8273, on plain pins | `finger/touch.py`, talks to it directly |
 | Storage | UFS | ufs-mediatek, changed |
 
 ## Things that cost time
@@ -23,6 +24,8 @@ MediaTek MT6771 (Helio P60), which is close enough to the MT8183 that much of ma
 - **USB** only came up with `mediatek,u3p-dis-msk = <1>`.
 - **Wi-Fi at 5 GHz** needs the phone's calibration written to the driver before it is switched on.
 - **The kernel's own heat control** did not limit anything at first: `speed-guard` does, and holds about 70 °C under full load.
+- **The fingerprint sensor** is used as a touch pad: the program only learns that something touches it and where the finger left first. It never reads a picture of a finger, so it cannot unlock anything.
+- **GTK 4 programs were slow** because of shadows. `gtk.css` switches them off: 21 ms a picture instead of 53.
 - **GTK 4.18 programs crash** on Denial 0.7's newer graphics protocol. `apps/gtk-dmabuf-fix.c` lowers the version they are offered.
 - **Debian 13's Mesa (25.0) crashed** while drawing now and then. Mesa 26.1.6 has not, so far. It is not included here; `/etc/denial/session.conf` uses it if it is in `/opt/mesa-26.1.6` and the file `/etc/denial/new-mesa` exists.
 
@@ -36,9 +39,11 @@ The kernel refuses to write anywhere on the internal storage except `boot`, `rec
 
 ## Known problems
 
-- **Deep sleep** (`a9-sleep`) draws about 150 mA instead of 270. The storage used to fail when a write was still under way as sleep began: its interrupt never arrived, and Linux reset the storage after 30 seconds. Now everything under way finishes first and new requests wait. That passed 31 minutes of sleeps, up to 16 minutes long, with constant writing, on the cable. Long sleeps on battery are untested, so it stays off.
+- **Deep sleep** (`a9-sleep`) draws about 150 mA instead of 270. The storage used to fail when a write was still under way as sleep began: its interrupt never arrived, and Linux reset the storage after 30 seconds. Now everything under way finishes first and new requests wait. That passed 31 minutes of sleeps with constant writing on the cable, and sleeps of up to 16 minutes on battery. A whole night is untested, so it is off until you switch it on in Settings.
 - Fast charging up to 2 A is built, limited by temperature, and has never been used with a real wall charger.
 - A restart now and then takes about 50 seconds, because the bootloader records a crash when the storage is not left awake.
+- One start out of about fifteen froze after ten seconds. The likely cause is powering down idle cores while Wi-Fi and USB were still being set up; `deep-idle` now waits 45 seconds. That has not been proven.
+- One display frame stays black when Denial takes over from the start animation.
 - The thermometer reads a hand a few degrees too low.
 - Only one of the two microphones is loud enough.
 - The USB menu asks what a cable should do. Charging another phone needs a kernel change that is not in here yet.
