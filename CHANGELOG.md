@@ -48,6 +48,7 @@ These are in the repository, but not in a download.
 - **Flashlight as a slider,** with fixed steps, SOS and Morse code when held.
 - **The keyboard's look:** plates like the icons, and a picture behind the keys.
 - **Vesktop** with pages made for a phone.
+- **Depot,** a web page for a computer that keeps monthly copies of the phone and shows how worn its storage is, and **Phone Studio,** which makes icons, clocks, keyboards and wallpapers for it. [Both](docs/server.md)
 - **Documents:** [a guide to using the phone](docs/using.md), one page for each larger subject, and pictures drawn in the style of the start.
 
 - **FM radio:** MediaTek's driver moved to this kernel, a sound input of its own, and the Radio app: a wheel to tune, a scan that collects the stations' names, kept stations, and a choice of output. The music buttons switch stations.

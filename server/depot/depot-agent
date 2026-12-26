@@ -1,0 +1,140 @@
+#!/usr/bin/python3
+"""Hands a complete copy of this device to Depot, the backup page. Runs as root, started over SSH by a key that can do nothing else.
+
+  stats       what the device is and how its storage and battery are (JSON)
+  parts       every raw area of the system disk, with its checksum (JSON): start-up code, calibration, partition table
+  part NAME   one of them, compressed
+  files       all files of the mounted file systems, as one compressed archive
+
+Nothing here writes to the device. Settings are optional: /etc/depot.json {"exclude": [paths], "raw_limit_gb": 8}"""
+import glob, hashlib, json, os, pathlib, platform, re, shutil, subprocess, sys, time
+P = pathlib.Path; SYS = P("/sys/class/block"); MB = 1 << 20
+SETTINGS = json.loads(P("/etc/depot.json").read_text()) if P("/etc/depot.json").exists() else {}
+KINDS = "ext4,ext3,ext2,btrfs,xfs,f2fs,vfat,exfat"
+
+
+def text(f, default=""):
+    try: return P(f).read_text().strip("\0\n ")
+    except (OSError, UnicodeDecodeError): return default
+def number(f):
+    try: return int(text(f), 0)
+    except ValueError: return None
+def run(*c): return subprocess.run(c, capture_output=True, text=True).stdout
+
+
+def mounts():
+    """Mounted file systems on a real disk, each once: [(folder, device)]"""
+    seen, out = set(), []
+    for line in run("findmnt", "-rnvo", "TARGET,SOURCE,FSTYPE,FSROOT", "-t", KINDS).splitlines():
+        folder, dev, kind, root = (line.split(" ") + [""])[:4]
+        folder = folder.encode().decode("unicode_escape")
+        if not dev.startswith("/dev/") or (dev, root) in seen or folder.startswith(("/run/media", "/media", "/mnt")): continue
+        name = os.path.realpath(dev).split("/")[-1]
+        if text(SYS / name / "../removable") == "1" or text(SYS / name / "removable") == "1": continue
+        seen.add((dev, root)); out.append((folder, "/dev/" + name))
+    return out
+
+
+def disk_of(dev):
+    """The disk a partition is on, also below encryption"""
+    name = dev.split("/")[-1]
+    while (below := os.listdir(SYS / name / "slaves") if (SYS / name / "slaves").is_dir() else []): name = below[0]
+    d = os.path.realpath(SYS / name); return P(d).parent.name if (P(d) / "partition").exists() else name
+
+
+def areas():
+    """Raw areas of the system disk: partitions that hold no mounted files, and what lies between them. The start-up disks of a phone's
+    storage chip (no partitions of their own) belong to it."""
+    main = disk_of(dict(mounts())["/"]); limit = SETTINGS.get("raw_limit_gb", 8) << 30; used = {d for _, d in mounts()}; out, skipped, at = [], [], 0
+    size = int(text(SYS / main / "size")) * 512; parts = []
+    for u in glob.glob(f"/sys/class/block/{main}*/partition"):
+        d = P(u).parent; e = dict(l.split("=", 1) for l in text(d / "uevent").splitlines()); parts.append((int(text(d / "start")) * 512, int(text(d / "size")) * 512, d.name, e.get("PARTNAME", d.name)))
+    names = set()
+    for start, length, dev, name in sorted(parts):
+        if start - at >= 512: out.append({"name": f"gap-{at // 512}", "disk": main, "start": at, "size": start - at})
+        name = re.sub(r"[^A-Za-z0-9_.-]", "_", name) or dev; name = name if name not in names else f"{name}-{dev}"; names.add(name); held = os.listdir(SYS / dev / "holders")
+        item = {"name": name, "disk": main, "start": start, "size": length}
+        if f"/dev/{dev}" in used or held: skipped.append({**item, "why": "its files are in the archive"})
+        elif re.search(rf"^/dev/{dev}\s", text("/proc/swaps"), re.M): skipped.append({**item, "why": "swap"})
+        elif length > limit: skipped.append({**item, "why": "too large"})
+        else: out.append(item)
+        at = start + length
+    if size - at >= 512: out.append({"name": f"gap-{at // 512}", "disk": main, "start": at, "size": size - at})
+    host = os.path.realpath(SYS / main / "device").split("/target")[0]
+    for d in sorted(os.listdir(SYS)):
+        if d != main and re.fullmatch(r"sd[a-z]+", d) and os.path.realpath(SYS / d / "device").split("/target")[0] == host and not glob.glob(f"/sys/class/block/{d}*/partition") and int(text(SYS / d / "size", "0")) * 512 <= limit:
+            out.append({"name": f"disk-{d}", "disk": d, "start": 0, "size": int(text(SYS / d / "size")) * 512})
+        if re.fullmatch(rf"{main}boot\d", d): out.append({"name": d, "disk": d, "start": 0, "size": int(text(SYS / d / "size")) * 512})
+    return out, skipped
+
+
+def read(a):
+    with open("/dev/" + a["disk"], "rb") as f:
+        f.seek(a["start"]); left = a["size"]
+        while left:
+            b = f.read(min(4 * MB, left))
+            if not b: raise OSError(f"{a['name']}: ended too early")
+            left -= len(b); yield b
+
+
+def parts():
+    out, skipped = areas()
+    for a in out:
+        h = hashlib.sha256()
+        for b in read(a): h.update(b)
+        a["sha256"] = h.hexdigest()
+    print(json.dumps({"parts": out, "skipped": skipped}))
+
+
+def packer(): return subprocess.Popen(["zstd", "-q", "-3", f"-T{max(1, min(3, (os.cpu_count() or 2) // 2))}", "-c"], stdin=subprocess.PIPE)
+
+
+def part(name):
+    a = next(a for a in areas()[0] if a["name"] == name); z = packer()
+    for b in read(a): z.stdin.write(b)
+    z.stdin.close(); return z.wait()
+
+
+def files():
+    swap = [l.split()[0] for l in text("/proc/swaps").splitlines()[1:] if not l.startswith("/dev/")]; folders = [f for f, _ in mounts()]
+    leave = [*swap, *SETTINGS.get("exclude", []), *(f.rstrip("/") + "/lost+found" for f in folders)]
+    z = packer()
+    t = subprocess.Popen(["tar", "-c", "-C", "/", "--one-file-system", "--numeric-owner", "--acls", "--xattrs", "--xattrs-include=*", "--sparse", "--warning=no-file-changed", "--warning=no-file-removed", "--warning=no-file-ignored",
+                          "--anchored", "--no-wildcards", *(f"--exclude=.{p}" for p in leave), "-f", "-", *("." + f if f != "/" else "." for f in folders)], stdout=z.stdin)
+    z.stdin.close(); code = t.wait(); return z.wait() or (code if code > 1 else 0)                # 1: a file changed meanwhile, normal on a running device
+
+
+def stats():
+    folders = mounts(); root = dict(folders)["/"]; name = root.split("/")[-1]; main = disk_of(root); space = [{"folder": f, **dict(zip(("total", "used", "free"), shutil.disk_usage(f)))} for f, _ in folders]
+    d = os.path.realpath(SYS / main / "device"); chip = {"name": " ".join(filter(None, (text(d + "/vendor"), text(d + "/model") or text(d + "/name")))), "size": int(text(SYS / main / "size")) * 512, "kind": "disk"}
+    boxes = [p for p in P(d).parents if (p / "health_descriptor").is_dir()]
+    if boxes:
+        h, v = boxes[0] / "health_descriptor", number(boxes[0] / "device_descriptor/specification_version") or 0
+        chip.update(kind=f"UFS {v >> 8}.{v >> 4 & 15}", life=[number(h / "life_time_estimation_a"), number(h / "life_time_estimation_b")], state=number(h / "eol_info"))
+    elif text(d + "/life_time"): chip.update(kind="eMMC", life=[int(x, 0) for x in text(d + "/life_time").split()], state=number(d + "/pre_eol_info"))
+    elif main.startswith("nvme") and shutil.which("nvme"):
+        try: n = json.loads(run("nvme", "smart-log", "/dev/" + main, "-o", "json")); chip.update(kind="NVMe", used=n["percent_used"] if "percent_used" in n else n.get("percentage_used"), written=int(n["data_units_written"]) * 512000)
+        except (ValueError, KeyError): chip["kind"] = "NVMe"
+    if text(f"/sys/fs/ext4/{name}/lifetime_write_kbytes"): chip["fs_written"] = number(f"/sys/fs/ext4/{name}/lifetime_write_kbytes") * 1024; chip["fs_made"] = None
+    chip["boot_written"] = int(text(SYS / main / "stat").split()[6]) * 512
+    power = P("/sys/class/power_supply"); battery = None
+    for b in sorted(power.iterdir()) if power.is_dir() else []:
+        if text(b / "type") == "Battery" and text(b / "scope") != "Device" and text(b / "capacity"):
+            t = number(b / "temp"); battery = {"level": number(b / "capacity"), "status": text(b / "status"), "temp": t / 10 if t is not None else None, "volt": (number(b / "voltage_now") or 0) / 1e6, "cycles": number(b / "cycle_count") or None}; break
+    heat = {}
+    for z in glob.glob("/sys/class/thermal/thermal_zone*"):
+        t = number(z + "/temp")
+        if t is not None and 0 < t < 150000: heat[text(z + "/type")] = max(heat.get(text(z + "/type"), 0), t / 1000)
+    memory = {l.split(":")[0]: int(l.split()[1]) * 1024 for l in text("/proc/meminfo").splitlines() if l.split(":")[0] in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")}
+    release = dict(re.findall(r'^(\w+)="?(.*?)"?$', text("/etc/os-release"), re.M)); model = text("/proc/device-tree/model") or " ".join(filter(None, (text("/sys/class/dmi/id/sys_vendor"), text("/sys/class/dmi/id/product_version") or text("/sys/class/dmi/id/product_name"))))
+    packages = len(glob.glob("/var/lib/dpkg/info/*.list")) or len(glob.glob("/var/lib/pacman/local/*/")) or None; apps = len({P(p).name for p in glob.glob("/usr/share/applications/*.desktop") + glob.glob("/usr/local/share/applications/*.desktop") + glob.glob("/var/lib/flatpak/app/*") + glob.glob("/home/*/.local/share/flatpak/app/*")})
+    print(json.dumps({"time": time.time(), "host": platform.node(), "model": model, "system": release.get("PRETTY_NAME", "Linux"), "kernel": platform.release(), "arch": platform.machine(), "cores": os.cpu_count(), "uptime": float(text("/proc/uptime").split()[0]),
+                      "boot": text("/proc/sys/kernel/random/boot_id"), "load": os.getloadavg()[0], "memory": memory, "space": space, "chip": chip, "battery": battery, "heat": heat, "packages": packages, "apps": apps, "rescue": "PARTNAME=a9root" in text(SYS / name / "uevent").splitlines()}))
+
+
+if __name__ == "__main__":
+    words = " ".join(sys.argv[1:]).split(); os.nice(10); os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
+    try: job, args = {"stats": (stats, 0), "parts": (parts, 0), "part": (part, 1), "files": (files, 0)}[words[0]]
+    except (KeyError, IndexError): sys.exit("stats, parts, part NAME or files")
+    if len(words) - 1 != args: sys.exit("wrong number of words")
+    sys.exit(job(*words[1:]))

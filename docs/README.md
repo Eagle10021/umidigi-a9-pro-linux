@@ -16,6 +16,7 @@
 |:--|:--|
 | [Apps](apps.md) | What the phone's own apps do, and how they do it |
 | [GPS](gps.md) | One more step, because a part of it cannot be passed on |
+| [From the computer](server.md) | Depot for monthly copies, and the Studio for icons and looks |
 | [Rescue and backups](rescue.md) | The rescue card, the second start, the emulator |
 
 **Under the hood**

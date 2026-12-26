@@ -1,0 +1,11 @@
+[Unit]
+Description=Looks from the owner's studio
+
+[Socket]
+ListenStream=@ADDRESS@:47300
+FreeBind=yes
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

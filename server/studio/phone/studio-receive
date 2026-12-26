@@ -1,0 +1,139 @@
+#!/usr/bin/python3
+"""Takes looks from the owner's studio server: icons, the lock clock, the keyboard's picture, wallpapers. systemd starts it for one
+connection and hands that over as input and output, so nothing runs while nothing comes. Only the server named in the settings is heard,
+only with the shared key, and only files of these four kinds are written."""
+import base64, configparser, hmac, json, os, pathlib, re, shutil, subprocess, sys, time, zlib
+import xml.etree.ElementTree as ET
+HOME = pathlib.Path.home(); SET = json.loads((HOME / ".config/a9-studio.json").read_text()); ICONS = HOME / ".local/share/icons/hicolor/scalable/apps"; LOOKS = HOME / ".config/denial"; KEEP = HOME / ".local/state/a9-studio/before"
+FOLDERS = [HOME / ".local/share/applications", HOME / ".local/share/flatpak/exports/share/applications", pathlib.Path("/usr/local/share/applications"), pathlib.Path("/usr/share/applications")]
+FONTS = {None, "Quicksand", "Noto Serif Display", "Bebas Neue", "Dancing Script", "Lobster Two", "JetBrains Mono"}
+TAGS = {"svg", "g", "path", "rect", "circle", "ellipse", "polygon", "polyline", "line", "defs", "linearGradient", "stop"}
+WORDS = {"width", "height", "viewBox", "d", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "opacity", "transform", "id", "x1", "y1", "x2", "y2", "offset", "stop-color", "stop-opacity", "gradientUnits", "x", "y", "rx", "ry", "cx", "cy", "r", "points"}
+
+
+class No(Exception): pass
+
+
+def answer(code, data):
+    b = json.dumps(data).encode(); sys.stdout.buffer.write(f"HTTP/1.1 {code} -\r\nContent-Type: application/json\r\nContent-Length: {len(b)}\r\nConnection: close\r\n\r\n".encode() + b); sys.stdout.buffer.flush()
+
+
+def put(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True); new = path.with_name(path.name + ".new"); new.write_bytes(data); new.replace(path)
+
+
+def keep(kind, *files):
+    """What was there before the last send of this kind, for the way back."""
+    d = KEEP / kind; shutil.rmtree(d, ignore_errors=True); d.mkdir(parents=True); (d / "list.json").write_text(json.dumps({f.name: f.exists() for f in files}))
+    for f in files: f.exists() and shutil.copy2(f, d / f.name)
+
+
+def clean(svg):
+    """Only plain shapes: no scripts, no pictures, nothing that points anywhere else."""
+    if len(svg) > 200_000 or "<!" in svg: raise No("a picture is too large or not plain")
+    ET.register_namespace("", "http://www.w3.org/2000/svg"); root = ET.fromstring(svg)
+    for e in root.iter():
+        if e.tag.rpartition("}")[2] not in TAGS or e.tag.partition("}")[0] != "{http://www.w3.org/2000/svg": raise No("a picture holds " + e.tag.rpartition("}")[2])
+        for k, v in e.attrib.items():
+            if k not in WORDS or "url(" in v and not re.fullmatch(r"url\(#[\w-]+\)", v): raise No(f"a picture holds {k}")
+    return ET.tostring(root)
+
+
+def apps():
+    seen = {}
+    for d in FOLDERS:
+        for f in sorted(d.glob("*.desktop")) if d.is_dir() else []:
+            if f.name in seen: continue
+            c = configparser.RawConfigParser(strict=False, interpolation=None)
+            try: c.read(f, "utf-8"); e = c["Desktop Entry"]
+            except (configparser.Error, KeyError, UnicodeDecodeError): continue
+            seen[f.name] = None if "true" in (e.get("nodisplay"), e.get("hidden")) or "onlyshowin" in e or not e.get("icon") else {"id": f.stem, "name": e.get("name", f.stem), "icon": e.get("icon")}
+    return sorted((a for a in seen.values() if a), key=lambda a: a["name"].lower())
+
+
+def look(name):
+    try: return json.loads((LOOKS / name).read_text())
+    except (OSError, ValueError): return {}
+
+
+def scene(kind):
+    """The picture in use: the wallpaper with its place, or the one behind the keys. None when there is none of its own."""
+    try:
+        d = look("keyboard-look.json") if kind == "keyboard" else json.loads((HOME / ".local/state/denial/wallpaper").read_text())
+        f = pathlib.Path(d.get("picture") or "" if kind == "keyboard" else (d.get("all") or next(iter((d.get("outputs") or {}).values()), "")).removeprefix("file:")); s = f.stat()
+    except (OSError, ValueError, AttributeError): return None, None
+    if not f.is_file(): return None, None
+    at = lambda k: min(1, max(-1, float(d.get(k) or 0))); return f, {"mark": f"{s.st_mtime_ns ^ zlib.crc32(str(f).encode()):x}", "x": at("alignmentX"), "y": at("alignmentY"), "zoom": float(d.get("zoom") or 1)}
+
+
+def small(f):
+    """A picture small enough for the studio's preview; of a video its first image."""
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(f), "-frames:v", "1", "-vf", "scale='min(1080,iw)':-2", "-f", "mjpeg", "-q:v", "4", "-"], capture_output=True, timeout=20)
+    if r.returncode or not r.stdout: raise No("this picture cannot be read")
+    return base64.b64encode(r.stdout).decode()
+
+
+def refresh():
+    """The shell keeps pictures it has read, so its surface is started once more; apps stay open. That needs a lit screen."""
+    env = {**os.environ, "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"}
+    try: s = json.loads(subprocess.run(["denialctl", "--json", "ui", "status"], capture_output=True, text=True, timeout=6, env=env).stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired): s = {}
+    subprocess.Popen(["/usr/local/bin/studio-refresh"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env); return bool(s)
+
+
+def icons(d):
+    ready = {}
+    for name, svg in d["icons"].items():
+        if not re.fullmatch(r"[A-Za-z0-9][\w.+-]{0,120}", name): raise No("not an icon name: " + name[:40])
+        ready[ICONS / f"{name}.svg"] = clean(svg)
+    if not ready or len(ready) > 400: raise No("no icons")
+    keep("icons", *ready)
+    for f, b in ready.items(): put(f, b)
+    os.utime(ICONS.parent.parent); refresh(); return {"icons": len(ready)}
+
+
+def clock(d):
+    f = d.get("family") or None
+    if f not in FONTS: raise No("unknown font")
+    n = lambda k, low, high, other: min(high, max(low, float(d.get(k, other)))); c = d.get("color"); new = {"color": None if c is None else int(c) & 0xFFFFFF | 0xFF000000, "family": f, "weight": n("weight", -400, 500, 0), "width": n("width", .4, 1.5, 1), "x": n("x", -.4, .4, 0), "y": n("y", -.2, .6, 0)}
+    keep("clock", LOOKS / "clock-look.json"); put(LOOKS / "clock-look.json", json.dumps(new).encode()); refresh(); return {}
+
+
+def picture(d):
+    b = base64.b64decode(d["data"], validate=True); kind = "jpg" if b[:3] == b"\xff\xd8\xff" else "png" if b[:8] == b"\x89PNG\r\n\x1a\n" else None
+    if not kind or len(b) > 9_000_000: raise No("only pictures up to 9 MB")
+    name = re.sub(r"[^\w -]", "", d.get("name", ""))[:50].strip() or time.strftime("Studio %Y-%m-%d %H.%M"); f = HOME / "Pictures" / ("Keyboard" if d.get("kind") == "keyboard" else "Wallpapers") / f"{name}.{kind}"; n = 1
+    while f.exists(): n += 1; f = f.with_stem(f"{name} {n}")
+    put(f, b); return f
+
+
+def keyboard(d):
+    now = look("keyboard-look.json"); keep("keyboard", LOOKS / "keyboard-look.json")
+    if d.get("data"): now["picture"] = str(picture({**d, "kind": "keyboard"}))
+    elif d.get("plain"): now["picture"] = None
+    now["dim"] = min(.85, max(0, float(d.get("dim", now.get("dim", .4))))); put(LOOKS / "keyboard-look.json", json.dumps(now).encode()); refresh(); return {}
+
+
+def undo(d):
+    kind = d.get("kind"); where = {"icons": ICONS, "clock": LOOKS, "keyboard": LOOKS}.get(kind); k = KEEP / str(kind)
+    if not where or not (k / "list.json").exists(): raise No("nothing to go back to")
+    for name, there in json.loads((k / "list.json").read_text()).items(): shutil.copy2(k / name, where / name) if there else (where / name).unlink(missing_ok=True)
+    shutil.rmtree(k); refresh(); return {}
+
+
+def main():
+    i = sys.stdin.buffer; peer = os.environ.get("REMOTE_ADDR", "").removeprefix("::ffff:"); first = i.readline(4096).decode("latin1").split(); head = {}
+    while (l := i.readline(8192).strip()): k, _, v = l.decode("latin1").partition(":"); head[k.strip().lower()] = v.strip()
+    if peer != SET["server"] or not hmac.compare_digest(head.get("x-key", ""), SET["key"]) or len(first) < 2: return answer(403, {"error": "not allowed"})
+    try:
+        if first[0] == "GET" and first[1] == "/apps": return answer(200, {"apps": apps(), "clock": look("clock-look.json"), "keyboard": {"dim": look("keyboard-look.json").get("dim")}, "scenes": {k: scene(k)[1] for k in ("wallpaper", "keyboard")}, "back": [p.name for p in KEEP.glob("*")] if KEEP.exists() else []})
+        if first[0] == "GET" and first[1] in ("/scene/wallpaper", "/scene/keyboard"):
+            f, more = scene(first[1][7:]); return answer(200, {**more, "data": small(f)}) if f else answer(404, {"error": "no picture"})
+        do = {"/icons": icons, "/clock": clock, "/keyboard": keyboard, "/undo": undo, "/picture": lambda d: {"file": picture(d).name}}.get(first[1]); size = int(head.get("content-length", 0))
+        if first[0] != "POST" or not do or not 0 < size < 16_000_000: return answer(404, {"error": "unknown"})
+        answer(200, {"ok": True, **do(json.loads(i.read(size)))})
+    except No as e: answer(400, {"error": str(e)})
+    except (ValueError, KeyError, TypeError, ET.ParseError, OSError, subprocess.TimeoutExpired) as e: answer(400, {"error": f"{type(e).__name__}: {e}"[:200]})
+
+
+main()

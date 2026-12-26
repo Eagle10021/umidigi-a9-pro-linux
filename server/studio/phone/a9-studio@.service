@@ -1,0 +1,11 @@
+[Unit]
+Description=Looks from the owner's studio
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/bin/studio-receive
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+KillMode=process
+RuntimeMaxSec=60

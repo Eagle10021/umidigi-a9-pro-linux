@@ -1,0 +1,14 @@
+#!/bin/sh
+# Once, at the first start from a card: the system takes the whole card
+set -e; r=$(findmnt -no SOURCE /); n=${r##*/}; d=$(basename "$(dirname "$(readlink -f /sys/class/block/$n)")")
+grep -qx PARTNAME=a9root /sys/class/block/$n/uevent || exit 0
+systemctl disable card-grow -q
+sfdisk -q --relocate gpt-bak-std /dev/$d; echo ',+' | sfdisk -q --no-reread --force -N1 /dev/$d
+s=$(cat /sys/class/block/$d/size); python3 - /dev/$d "$(cat /sys/class/block/$n/start)" "$s" <<'P'
+import fcntl, struct, sys                       # tells the kernel the partition's new length: BLKPG, resize
+import ctypes
+d, start, size = sys.argv[1], int(sys.argv[2]) * 512, int(sys.argv[3]) * 512
+part = ctypes.create_string_buffer(struct.pack("qqi64s64s", start, (size - start - (1 << 20)) // 4096 * 4096, 1, b"", b""))
+fcntl.ioctl(open(d, "rb"), 0x1269, struct.pack("iiiP", 3, 0, len(part), ctypes.addressof(part)))
+P
+resize2fs "$r"

@@ -73,6 +73,21 @@ The A9 Pro has a thermometer on its back, an FM receiver and a fingerprint senso
 
 <sub>The names, stations, satellites and messages in these pictures are examples.</sub>
 
+## From the computer
+
+Two web pages for a small server at home, or any Linux computer that stays on. Only your own devices reach them, through Tailscale. [Setting them up](docs/server.md)
+
+<table>
+<tr>
+<td width="50%"><img src="screenshots/depot.webp" alt="Depot: the storage's remaining life, the copies with their buttons, and the phone's condition"></td>
+<td width="50%"><img src="screenshots/studio-icons.webp" alt="Phone Studio: the phone's apps with a pack of icons, next to shapes and colours"></td>
+</tr>
+<tr valign="top">
+<td><b>Depot</b><br>A complete copy of the phone every month, on one or more drives. It also shows how worn the phone's storage is.</td>
+<td><b>Phone Studio</b><br>Make icon packs, the lock screen's clock, the keyboard's picture and wallpapers, and send them to the phone.</td>
+</tr>
+</table>
+
 ## What works
 
 | | |
@@ -116,6 +131,7 @@ There is a ready-made kernel on the [releases page](../../releases). Everything 
 | [`denial/`](denial) | Changes to Denial, its Settings and its app store, as patches |
 | [`apps/`](apps) | The parts of the apps that have to be compiled, and the icons |
 | [`graphics/`](graphics) | A newer graphics driver with one fix |
+| [`server/`](server) | Depot and Phone Studio, the two web pages for a computer |
 | [`rootfs/`](rootfs) | Builds the Debian system and moves it onto the phone |
 | [`tools/`](tools) | Backup, writing the recovery, reaching the phone, and the emulator |
 

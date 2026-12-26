@@ -12,3 +12,6 @@ apps/icons/out/
 
 # Full-size screenshots; docs/look/hero.py makes the ones in screenshots/ from them
 screenshots/raw/
+
+# The Studio downloads its symbols itself: server/studio/get-symbols.sh
+server/studio/www/lib/

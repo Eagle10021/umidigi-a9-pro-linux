@@ -1,0 +1,11 @@
+[Unit]
+Description=Phone Studio, the page that makes the phone's looks (127.0.0.1:18093)
+After=network-online.target
+
+[Service]
+EnvironmentFile=%h/phone-studio/settings
+ExecStart=/usr/bin/python3 -B -u %h/phone-studio/server.py
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

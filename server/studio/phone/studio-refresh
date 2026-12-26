@@ -1,0 +1,7 @@
+#!/bin/sh
+# Starts the shell's surface once more, as soon as the screen is lit, so that new icons and looks show. Only one waits at a time
+exec 9>"$XDG_RUNTIME_DIR/a9-studio.lock"; flock -n 9 || exit 0
+now=$(journalctl --user -b -o cat --no-pager -g 'native physical-output raster targets' -n 1 | grep -o 'bundle=[^ ]*' | cut -d= -f2)
+[ -d "$now" ] || exit 0
+while [ "$(cat /sys/class/backlight/*/bl_power | head -1)" != 0 ] || [ "$(cat /sys/class/backlight/*/actual_brightness | head -1)" = 0 ]; do sleep 15; done
+sleep 1; exec denialctl ui activate "$now"

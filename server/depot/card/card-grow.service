@@ -1,0 +1,10 @@
+[Unit]
+Description=Let the system use the whole card
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/card-grow
+
+[Install]
+WantedBy=multi-user.target

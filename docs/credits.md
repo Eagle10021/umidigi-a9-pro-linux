@@ -20,6 +20,7 @@
 - The start animation is drawn from scratch in C and inspired by the interface of *Arknights: Endfield* by Hypergryph / Gryphline. It contains none of the game's files, and there is no connection with them.
 - The pictures of the documents are drawn by the scripts in `docs/look` with the shapes of that animation. The screenshots in them are real.
 - Icons: [Material Symbols](https://github.com/google/material-design-icons) by Google, Apache-2.0. Lettering: [Outfit](https://github.com/Outfitio/Outfit-Fonts), OFL-1.1.
+- Phone Studio: symbols from Material Symbols and [Simple Icons](https://github.com/simple-icons/simple-icons) (CC0), downloaded when it is set up. The logos belong to their owners. Its fonts are under OFL-1.1, with their authors in [`server/fonts/OFL.txt`](../server/fonts/OFL.txt).
 - The keyboard's arrangement follows Google's Gboard, without any of its code or files.
 
 **Made by** Eagle10021, who owns the phone, took it apart, chose what it should do, and tested it by hand. The code and texts were written with the help of an LLM.

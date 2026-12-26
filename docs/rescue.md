@@ -36,7 +36,7 @@ The system can be built again, your files cannot. From the computer:
 
     rsync -a --delete phone@172.16.42.1: phone-files/
 
-Over the cable that is about 14 MB a second. Keep `backup/` from the [first step](install.md#1-back-up-the-phone) as well, in two places. It holds the phone's calibration and the original start-up images, which nobody can replace.
+Over the cable that is about 14 MB a second. [Depot](server.md) makes such copies by itself every month. Keep `backup/` from the [first step](install.md#1-back-up-the-phone) as well, in two places. It holds the phone's calibration and the original start-up images, which nobody can replace.
 
 ## Looking before leaping
 
